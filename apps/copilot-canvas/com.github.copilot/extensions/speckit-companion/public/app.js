@@ -73,6 +73,8 @@ const els = {
     repoLine: $('repo-line'),
     repositoryForm: $('repository-form'),
     repositoryRoot: $('repository-root'),
+    repositoryWorktree: $('repository-worktree'),
+    repositoryWorktreeHint: $('repository-worktree-hint'),
     repositoryBrowse: $('repository-browse'),
     repositoryWarning: $('repository-warning'),
     settingsWarning: $('settings-warning'),
@@ -577,7 +579,7 @@ function visibleSpecs() {
 
 function renderChildren() {
     const children = state.snapshot.children ?? [];
-    const note = state.snapshot.childNote;
+    const note = state.snapshot.worktrees?.length ? null : state.snapshot.childNote;
     els.childrenBox.hidden = children.length === 0 && !note;
     els.childrenHint.textContent = children.length > 1 && !state.snapshot.boundSession
         ? 'This chat owns several sessions. Choose the one whose specs to show.'
@@ -637,13 +639,14 @@ function renderBoard() {
     els.repoLine.textContent = `Spec board · ${state.snapshot.repoName} · ${active} active of ${specs.length}`;
     els.repoLine.title = state.snapshot.root;
     if (document.activeElement !== els.repositoryRoot) els.repositoryRoot.value = state.snapshot.root;
+    renderWorktrees();
     els.repositoryWarning.hidden = !state.snapshot.missingSpecDirectories;
     els.settingsWarning.hidden = !state.snapshot.settingsErrors?.length;
     els.repositoryFollow.hidden = !['selected', 'bound'].includes(state.snapshot.rootSource);
-    els.repositoryFollow.textContent = state.snapshot.boundSession ? `Disconnect from ${state.snapshot.boundSession.name}` : 'Follow session';
-    els.repositoryFollow.title = state.snapshot.boundSession ? 'Stop showing the bound session and go back to this chat\'s own directory' : 'Drop the chosen directory and follow this session';
+    els.repositoryFollow.textContent = 'Use current session';
+    els.repositoryFollow.title = 'Clear the selected worktree or session and follow this chat\'s working directory';
     els.repoLine.textContent += state.snapshot.boundSession ? ` · from ${state.snapshot.boundSession.name}` : '';
-    els.repositoryWarning.textContent = `No spec directory found in ${state.snapshot.root}. Choose the repository containing your specs.`;
+    els.repositoryWarning.textContent = 'No specs in this worktree yet. Use New spec to start one.';
     els.settingsWarning.textContent = state.snapshot.settingsErrors?.length
         ? `Repository settings contain errors; commands are disabled until they are fixed. Use Settings for invalid values or Project files → Workspace settings to repair JSON syntax. ${state.snapshot.settingsErrors.join(' ')}`
         : '';
@@ -654,9 +657,7 @@ function renderBoard() {
     const shown = visibleSpecs();
     els.listEmpty.hidden = shown.length > 0;
     els.listEmpty.textContent = specs.length === 0
-        ? state.snapshot.missingSpecDirectories
-            ? 'No spec directory found. Check the repository directory above.'
-            : 'No specs here yet. Use New spec to start one.'
+        ? 'No specs here yet. Use New spec to start one.'
         : 'No specs match.';
     els.list.replaceChildren(...shown.map(spec => el('li', {},
         el('button', {
@@ -675,6 +676,34 @@ function renderBoard() {
             spec.tasks && spec.tasks.total > 0 ? el('span', { class: 'card-tasks', title: 'Tasks done' }, `${spec.tasks.checked}/${spec.tasks.total}`) : null,
             el('span', { class: 'card-time', title: cardTime(spec) ?? '' }, relativeTime(cardTime(spec)))),
         renderDeliveryStrip(deliveryFor('spec', spec))))));
+}
+
+function renderWorktrees() {
+    const { root, sessionDirectory, worktrees = [], worktreeNote, boundSession } = state.snapshot;
+    const choices = [...worktrees];
+    if (!choices.some(tree => tree.root === root)) choices.push({ root, name: root });
+    els.repositoryWorktree.replaceChildren(...choices.map(tree => {
+        const label = [
+            tree.main ? 'Main worktree' : tree.name,
+            tree.branch ?? (tree.main === undefined ? null : 'detached HEAD'),
+            tree.root === sessionDirectory ? 'current session' : null,
+        ].filter(Boolean).join(' · ');
+        return el('option', { value: tree.root, text: label, title: tree.root });
+    }));
+    els.repositoryWorktree.value = root;
+    els.repositoryWorktree.title = root;
+    els.repositoryWorktree.disabled = worktrees.length === 0;
+    els.repositoryWorktreeHint.textContent = worktreeNote ?? '';
+    els.repositoryWorktreeHint.hidden = !worktreeNote;
+    $('project-repository-context').textContent = `Directory: ${root}. ${boundSession
+        ? `Commands go to ${boundSession.name}.`
+        : root === sessionDirectory
+            ? 'Commands run in the current session.'
+            : 'Commands run in this chat with that directory as context.'}`;
+    if (worktrees.length === 0) $('repository-other').open = true;
+    $('coordinated-session').hidden = !(state.snapshot.coordinatedSessions?.length || boundSession);
+    document.querySelector('label[for="coordinated-session"]').hidden = $('coordinated-session').hidden;
+    els.coordinatedHint.hidden = $('coordinated-session').hidden;
 }
 
 function renderLifecycleBulk({ active, completed, archived }) {
@@ -1712,6 +1741,16 @@ els.repositoryForm.addEventListener('submit', async (event) => {
     }
 });
 
+els.repositoryWorktree.addEventListener('change', async () => {
+    try {
+        const result = await api('/api/root/worktree', { root: els.repositoryWorktree.value });
+        toast(`Showing ${result.root}`);
+    } catch (error) {
+        renderWorktrees();
+        toast(`Could not select worktree: ${error.message}`);
+    }
+});
+
 els.repositoryBrowse.addEventListener('click', async () => {
     els.repositoryBrowse.disabled = true;
     try {
@@ -1730,9 +1769,9 @@ els.repositoryBrowse.addEventListener('click', async () => {
 els.repositoryFollow.addEventListener('click', async () => {
     try {
         const result = await api('/api/root/follow', {});
-        toast(`Disconnected; showing this session: ${result.root}`);
+        toast(`Showing the current session: ${result.root}`);
     } catch (error) {
-        toast(`Could not disconnect: ${error.message}`);
+        toast(`Could not use the current session: ${error.message}`);
     }
 });
 

@@ -252,6 +252,59 @@ describe('board page', { concurrency: false }, async () => {
         await page.click('#specs-return');
     });
 
+    it('lists real Git worktrees, labels the main checkout, and returns to the current session', async (t) => {
+        if (skipWithoutChrome(t)) return;
+        const workspace = temp('canvas-page-worktrees-');
+        const main = join(workspace, 'main');
+        const current = join(workspace, 'current');
+        mkdirSync(main);
+        const git = (...args) => execFileSync('git', ['-C', main, ...args], { stdio: 'pipe' });
+        git('init', '-b', 'main');
+        git('-c', 'user.name=Canvas Test', '-c', 'user.email=canvas@example.invalid', 'commit', '--allow-empty', '-m', 'Fixture');
+        git('worktree', 'add', '-b', 'feature', current);
+        const selection = rootSelection(workspace);
+        const server = await createSpecServer({
+            root: current, saveRoot: selection.write, clearRoot: selection.clear,
+            discoverChildren: async () => ({ children: [], note: 'Session management is disabled' }),
+        });
+        const view = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+        try {
+            await view.goto(server.url);
+            await view.waitForSelector('#repository-worktree option', { state: 'attached' });
+            assert.equal(await view.locator('#repository-worktree').inputValue(), current);
+            assert.deepEqual(await view.locator('#repository-worktree option').allTextContents(), [
+                'Main worktree · main', 'current · feature · current session',
+            ]);
+            assert.equal(await view.locator('#repository-other').getAttribute('open'), null);
+            assert.equal(await view.locator('#repository-children').isVisible(), false);
+            assert.equal(await view.locator('#coordinated-session').isVisible(), false);
+            assert.equal(await view.locator('#repository-worktree-hint').isVisible(), false);
+            await view.click('#board-tools-toggle');
+            await view.click('#project-toggle');
+            assert.equal(await view.locator('#project-repository-context').isVisible(), true);
+            assert.equal(await view.locator('#project-repository-context').textContent(), `Directory: ${current}. Commands run in the current session.`);
+            if (SHOTS) await view.screenshot({ path: join(SHOTS, 'worktree-project-files.png'), fullPage: false });
+            assert.match(await view.locator('#repository-warning').textContent(), /No specs in this worktree yet/);
+            await view.selectOption('#repository-worktree', main);
+            await view.waitForFunction(root => document.getElementById('project-repository-context').textContent.startsWith(`Directory: ${root}.`), main);
+            assert.equal(selection.read(), main);
+            assert.match(await view.locator('#project-repository-context').textContent(), /Commands run in this chat with that directory as context/);
+            assert.equal(await view.locator('#repository-follow').textContent(), 'Use current session');
+            await view.click('#repository-follow');
+            await view.waitForFunction(root => document.getElementById('project-repository-context').textContent === `Directory: ${root}. Commands run in the current session.`, current);
+            assert.equal(selection.read(), null);
+            await view.setViewportSize({ width: 360, height: 800 });
+            const form = await view.locator('#repository-form').boundingBox();
+            const select = await view.locator('#repository-worktree').boundingBox();
+            assert.ok(select.x >= form.x && select.x + select.width <= form.x + form.width + 1);
+        } finally {
+            await view.close();
+            await server.close();
+            git('worktree', 'remove', '--force', current);
+            await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+        }
+    });
+
     it('keeps an unsaved project draft when the repository changes', async (t) => {
         if (skipWithoutChrome(t)) return;
         const first = temp('canvas-project-one-');

@@ -1,14 +1,33 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { basename } from 'node:path';
 import { validateRoot } from './workspace.mjs';
 
 const exec = promisify(execFile);
 
+export async function listWorktrees(root, run = exec) {
+    const { stdout } = await run('git', ['-C', root, 'worktree', 'list', '--porcelain', '-z'], {
+        timeout: 5000, windowsHide: true, maxBuffer: 1024 * 1024,
+    });
+    return stdout.split('\0\0').filter(Boolean).flatMap((record, index) => {
+        const fields = record.split('\0');
+        const path = fields.find(field => field.startsWith('worktree '))?.slice(9);
+        if (!path || fields.includes('bare') || fields.some(field => field.startsWith('prunable'))) return [];
+        let canonical;
+        try {
+            canonical = validateRoot(path);
+        } catch (error) {
+            if (['ENOENT', 'ENOTDIR'].includes(error.code)) return [];
+            throw error;
+        }
+        const branch = fields.find(field => field.startsWith('branch '))?.slice(7).replace(/^refs\/heads\//, '');
+        return [{ root: canonical, name: basename(canonical), branch: branch ?? null, main: index === 0 }];
+    });
+}
+
 export async function pickerStartDirectory(root, run = exec) {
     try {
-        const { stdout } = await run('git', ['-C', root, 'worktree', 'list', '--porcelain', '-z'], { timeout: 5000 });
-        const main = stdout.split('\0').find(line => line.startsWith('worktree '))?.slice(9);
-        return main ? validateRoot(main) : root;
+        return (await listWorktrees(root, run)).find(tree => tree.main)?.root ?? root;
     } catch {
         return root;
     }

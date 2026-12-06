@@ -391,6 +391,10 @@ button { font: inherit; color: inherit; }
 }
 .new-spec-hint { margin: 0; color: var(--text-body); font-size: 12px; }
 .new-spec-row { display: flex; gap: 8px; align-items: flex-start; }
+.repository-worktree-row { flex-wrap: wrap; }
+.repository-worktree-row .search { flex: 1 1 240px; min-width: 0; }
+#repository-worktree-hint, #repository-warning, #project-repository-context { overflow-wrap: anywhere; }
+#repository-other > summary { cursor: pointer; }
 .new-spec textarea {
     flex: 1;
     min-width: 0;
