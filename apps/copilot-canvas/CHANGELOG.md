@@ -20,7 +20,7 @@ Changes to the **Copilot app canvas** are listed here. It is versioned on its ow
 
 - **Keep commands in the selected session.** Child dispatch uses session management and never falls back to the parent chat. <!-- area: copilot-app -->
 - **Stop on invalid settings or unavailable workflows.** The board shows the problem instead of dispatching with stock defaults. <!-- area: copilot-app -->
-- **Follow or pin a worktree.** Follow the session's working directory, choose a checkout, or keep a coordinated child's worktree selected. <!-- area: copilot-app -->
+- **Choose from your Git worktrees.** The board lists checkouts, identifies the main worktree, and returns to your current session. <!-- area: copilot-app -->
 
 ## [0.2.2] - 2026-11-12
 

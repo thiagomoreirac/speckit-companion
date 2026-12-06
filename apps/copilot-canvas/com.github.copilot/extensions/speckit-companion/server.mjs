@@ -16,7 +16,7 @@ import { addComment, buildReviewComment, editComment, markApplied, pendingForDoc
 import { stepEvidence, withRunningStep } from './spec-rules.mjs';
 import { githubDeliveryTarget, validateRepositoryRoot, validateRoot } from './workspace.mjs';
 import { decisionContext, decisionPromotionPrompt, previewDecisionPromotions } from './decision-context.mjs';
-import { pickFolder } from './folder-picker.mjs';
+import { listWorktrees, pickFolder } from './folder-picker.mjs';
 import { artifactReviews, codeRevision, compareEvidence, entityDiagram, evidenceInventory, impactPrompt, linkedMarker, listWork, projectPath, readEvidence, recordArtifactReview, writeWork, writeWorkLink } from './vendor/work-evidence.mjs';
 import { wireflowPreview } from './vendor/wireflow-preview.mjs';
 import { createEcosystem, deliveryConfiguration, evidenceGenerationRequest, evidenceGenerators, extensionIntake, inspectWorkflowRun, integrationSnapshot, newProductChangePath, workflowRunInventory } from './ecosystem.mjs';
@@ -97,10 +97,10 @@ function tokenMatches(given, expected) {
  * `send(prompt)` puts a prompt into the agent chat; it resolves to false when there is no session (dev mode).
  * `checkoutWriter` (null for none) is the context writer outside the workspace; `quietMs`, `ceilingMs` and the clock `now` bound a sent step with no word from the session.
  */
-export async function createSpecServer({ root, workingDirectory = root, instanceId = null, manual = false, bound = null, coordinatedSessions = [], saveCoordinatedSessions, dedicatedWork, discoverChildren, childPollMs = 0, specDirs, saveRoot, clearRoot, linkedDraft, readSortMode, saveSortMode, browseFolder = pickFolder, openTerminal, send = async () => false, log = () => {}, checkoutWriter, quietMs = QUIET_MS, ceilingMs = CEILING_MS, now = Date.now }) {
+export async function createSpecServer({ root, workingDirectory = root, instanceId = null, manual = false, bound = null, coordinatedSessions = [], saveCoordinatedSessions, dedicatedWork, discoverChildren, childPollMs = 0, specDirs, saveRoot, clearRoot, linkedDraft, readSortMode, saveSortMode, discoverWorktrees = listWorktrees, browseFolder = pickFolder, openTerminal, send = async () => false, log = () => {}, checkoutWriter, quietMs = QUIET_MS, ceilingMs = CEILING_MS, now = Date.now }) {
     const canonical = directory => {
         try {
-            return realpathSync(directory);
+            return realpathSync.native(directory);
         } catch {
             return directory;
         }
@@ -113,6 +113,9 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         coordinatedSessions,
         children: [],
         childNote: null,
+        worktrees: [],
+        worktreeNote: null,
+        worktreeRevision: 0,
         failed: null,
         discovering: false,
         pollTimer: null,
@@ -224,7 +227,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
             const byId = new Map(specs.map(spec => [spec.id, spec]));
             specs.splice(0, specs.length, ...order.map(row => byId.get(row.id)));
         }
-        return { ...state.snapshot, rootSource: state.bound ? 'bound' : state.manual ? 'selected' : state.root === state.workingDirectory ? 'session' : 'child', boundSession: state.bound, coordinatedSessions: state.coordinatedSessions, dedicatedWork: dedicatedWork?.forRoot(state.root) ?? [], deliveryLedger: deliveryLedgerForSnapshot(state.root), autonomyPolicy: readAutonomyPolicy(state.root), children: state.children, childNote: state.childNote, specs, sortMode, selected: state.selected, commandSet: commandSet(), commands: availableCommands(commandSet()), specify: specifyChoices(state.root, settings, projectWorkflows(settings).filter(w => customSteps(w).specify)), businessPlan: businessPlanHost.intakeChoices(state.root), installPrompt: settings['companion.installPrompt'] !== false, settingsErrors: errors, lifecycleStatuses: FORCE_STATUS_CHOICES };
+        return { ...state.snapshot, sessionDirectory: state.workingDirectory, worktrees: state.worktrees, worktreeNote: state.worktreeNote, rootSource: state.bound ? 'bound' : state.manual ? 'selected' : state.root === state.workingDirectory ? 'session' : 'child', boundSession: state.bound, coordinatedSessions: state.coordinatedSessions, dedicatedWork: dedicatedWork?.forRoot(state.root) ?? [], deliveryLedger: deliveryLedgerForSnapshot(state.root), autonomyPolicy: readAutonomyPolicy(state.root), children: state.children, childNote: state.childNote, specs, sortMode, selected: state.selected, commandSet: commandSet(), commands: availableCommands(commandSet()), specify: specifyChoices(state.root, settings, projectWorkflows(settings).filter(w => customSteps(w).specify)), businessPlan: businessPlanHost.intakeChoices(state.root), installPrompt: settings['companion.installPrompt'] !== false, settingsErrors: errors, lifecycleStatuses: FORCE_STATUS_CHOICES };
     }
 
     /** The step's document as it is on disk right now, so a later look can tell whether the run touched it. */
@@ -461,6 +464,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
      */
     function desiredRoot() {
         const own = state.workingDirectory;
+        if (state.worktrees.some(tree => tree.root === own)) return own;
         const child = state.children.length === 1 ? state.children[0] : null;
         if (child && (!own || lacksSpecs(own)) && dedicatedWork?.canAutoFollow(own, child.sessionId) !== false) return child.cwd;
         return own;
@@ -474,6 +478,36 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         state.workingDirectory = validateRoot(directory);
         state.failed = null;
         reconcile();
+        refreshWorktrees();
+    }
+
+    async function refreshWorktrees() {
+        if (state.closed) return;
+        const revision = ++state.worktreeRevision;
+        const directory = state.workingDirectory && statSync(join(state.workingDirectory, '.git'), { throwIfNoEntry: false })
+            ? state.workingDirectory : state.root;
+        let worktrees = [];
+        let note = null;
+        if (statSync(join(directory, '.git'), { throwIfNoEntry: false })) {
+            try {
+                worktrees = await discoverWorktrees(directory);
+            } catch (error) {
+                note = `Could not list Git worktrees. Refresh to retry, or choose a repository manually. ${error.message}`;
+                log(`[speckit-canvas] ${note}`);
+            }
+        }
+        if (state.closed || revision !== state.worktreeRevision) return;
+        state.worktrees = worktrees;
+        state.worktreeNote = note;
+        if (state.snapshot) emit('snapshot', snapshot());
+    }
+
+    function selectWorktree(root) {
+        const selected = state.worktrees.find(tree => tree.root === root);
+        if (!selected) throw new Error('This worktree is no longer listed. Refresh and choose it again.');
+        const source = root !== state.workingDirectory && [...state.coordinatedSessions, ...state.children].find(row => row.cwd && canonical(row.cwd) === root);
+        if (source) return bindSession(source);
+        return selectRoot(root);
     }
 
     function reconcile() {
@@ -541,6 +575,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         recoverLinkedDraft();
         startWatching();
         rescan();
+        refreshWorktrees();
         return snapshot();
     }
 
@@ -1744,6 +1779,11 @@ export async function createSpecServer({ root, workingDirectory = root, instance
                 const next = selectRoot(body.root);
                 return sendJson(res, 200, { root: next.root, count: next.specs.length });
             }
+            if (pathname === '/api/root/worktree') {
+                await refreshWorktrees();
+                const next = selectWorktree(body.root);
+                return sendJson(res, 200, { root: next.root, count: next.specs.length });
+            }
             if (pathname === '/api/root/browse') {
                 if (!idle()) throw new Error('Wait for the current spec step to finish before changing repositories.');
                 if (state.browsing) throw new Error('A folder picker is already open.');
@@ -1819,7 +1859,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
                 return sendJson(res, 200, await deliver(null, 'delivery reconcile', deliveryReconcilePrompt(instanceId ?? 'speckit-spec-board', target, item)));
             }
             if (pathname === '/api/refresh') {
-                await refreshChildren();
+                await Promise.all([refreshChildren(), refreshWorktrees()]);
                 return sendJson(res, 200, { count: rescan().specs.length });
             }
             if (pathname === '/api/focus') return sendJson(res, 200, focus(body.spec));
@@ -1957,6 +1997,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
     state.origin = `http://${state.host}`;
 
     recoverLinkedDraft();
+    await refreshWorktrees();
     rescan();
     startWatching();
     if (discoverChildren) {

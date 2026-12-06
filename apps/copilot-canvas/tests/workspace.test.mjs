@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { rootSelection, validateRepositoryRoot, validateRoot } from '../com.github.copilot/extensions/speckit-companion/workspace.mjs';
 import { buildSnapshot } from '../com.github.copilot/extensions/speckit-companion/specs-core.mjs';
 import { createSpecServer } from '../com.github.copilot/extensions/speckit-companion/server.mjs';
-import { pickerStartDirectory, pickFolder } from '../com.github.copilot/extensions/speckit-companion/folder-picker.mjs';
+import { listWorktrees, pickerStartDirectory, pickFolder } from '../com.github.copilot/extensions/speckit-companion/folder-picker.mjs';
 
 const temp = prefix => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 function repo(path) {
@@ -21,6 +21,111 @@ function spec(root, id, title) {
 }
 
 describe('repository root selection', () => {
+    it('matches Windows extended-length session paths to their Git worktree paths', { skip: process.platform !== 'win32' }, async () => {
+        const base = temp('canvas-worktree-path-');
+        repo(base);
+        const extended = `\\\\?\\${base}`;
+        assert.equal(validateRoot(extended), base);
+        const board = await createSpecServer({
+            root: base, workingDirectory: extended,
+            discoverWorktrees: async () => [{ root: base, name: 'Current', branch: 'main', main: true }],
+        });
+        try {
+            assert.equal(board.snapshot.root, board.snapshot.sessionDirectory);
+            assert.equal(board.snapshot.worktrees[0].root, board.snapshot.sessionDirectory);
+        } finally {
+            await board.close();
+            rmSync(base, { recursive: true });
+        }
+    });
+
+    it('lists main, branch and detached worktrees without including missing, prunable or bare entries', async () => {
+        const base = temp('canvas-worktrees-');
+        const branch = join(base, 'feature tree');
+        const detached = join(base, 'detached');
+        mkdirSync(branch);
+        mkdirSync(detached);
+        const records = [
+            `worktree ${base}\0HEAD abc\0branch refs/heads/main`,
+            `worktree ${branch}\0HEAD def\0branch refs/heads/feature`,
+            `worktree ${detached}\0HEAD def\0detached`,
+            `worktree ${join(base, 'gone')}\0HEAD def`,
+            `worktree ${branch}\0HEAD def\0prunable stale`,
+            `worktree ${base}\0bare`,
+        ].join('\0\0') + '\0\0';
+        try {
+            assert.deepEqual(await listWorktrees(branch, async (command, args) => {
+                assert.equal(command, 'git');
+                assert.deepEqual(args, ['-C', branch, 'worktree', 'list', '--porcelain', '-z']);
+                return { stdout: records };
+            }), [
+                { root: base, name: base.split(/[/\\]/).at(-1), branch: 'main', main: true },
+                { root: branch, name: 'feature tree', branch: 'feature', main: false },
+                { root: detached, name: 'detached', branch: null, main: false },
+            ]);
+            await assert.rejects(listWorktrees(branch, async () => { throw new Error('Git unavailable'); }), /Git unavailable/);
+        } finally {
+            rmSync(base, { recursive: true });
+        }
+    });
+
+    it('discovers worktrees without session management, selects a listed checkout and returns to the current session', async () => {
+        const base = temp('canvas-worktree-select-');
+        const [main, current, child] = ['main', 'current', 'child'].map(name => join(base, name));
+        [main, current, child].forEach(repo);
+        const selection = rootSelection(base);
+        let trees = [main, current, child].map((root, index) => ({ root, name: root, main: index === 0, branch: `branch-${index}` }));
+        const board = await createSpecServer({
+            root: current, saveRoot: selection.write, clearRoot: selection.clear,
+            discoverWorktrees: async root => { assert.equal(root, current); return trees; },
+            discoverChildren: async () => ({ children: [{ sessionId: 'child', name: 'Child', cwd: child }], note: null }),
+        });
+        const post = (path, body) => fetch(new URL(path, board.url), {
+            method: 'POST', headers: { 'x-speckit-token': board.token, 'content-type': 'application/json' }, body: JSON.stringify(body),
+        });
+        try {
+            await board.refreshChildren();
+            assert.equal(board.snapshot.root, current, 'an empty current checkout does not follow a child');
+            assert.equal(board.snapshot.worktrees.length, 3);
+            assert.equal(board.snapshot.sessionDirectory, current);
+            assert.equal((await post('/api/root/worktree', { root: main })).status, 200);
+            assert.equal(board.snapshot.root, main);
+            assert.equal(selection.read(), main);
+            assert.equal((await post('/api/root/follow', {})).status, 200);
+            assert.equal(board.snapshot.root, current);
+            assert.equal(selection.read(), null);
+            assert.equal((await post('/api/root/worktree', { root: base })).status, 400);
+            trees = trees.filter(tree => tree.root !== main);
+            assert.equal((await post('/api/root/worktree', { root: main })).status, 400, 'removed worktrees cannot be selected from a stale list');
+            assert.equal(board.snapshot.root, current);
+            assert.equal(board.snapshot.worktrees.length, 2);
+            assert.equal((await post('/api/root/worktree', { root: child })).status, 200);
+            assert.equal(board.snapshot.boundSession.sessionId, 'child', 'known session ownership is preserved');
+        } finally {
+            await board.close();
+            rmSync(base, { recursive: true });
+        }
+    });
+
+    it('reports failed worktree discovery while retaining the current checkout', async () => {
+        const base = temp('canvas-worktree-error-');
+        repo(base);
+        const messages = [];
+        const board = await createSpecServer({
+            root: base, log: message => messages.push(message),
+            discoverWorktrees: async () => { throw new Error('Git unavailable'); },
+        });
+        try {
+            assert.equal(board.snapshot.root, base);
+            assert.deepEqual(board.snapshot.worktrees, []);
+            assert.match(board.snapshot.worktreeNote, /Could not list Git worktrees.*Git unavailable/);
+            assert.equal(messages.length, 1);
+        } finally {
+            await board.close();
+            rmSync(base, { recursive: true });
+        }
+    });
+
     it('saves the shared sort mode separately for each repository', async () => {
         const base = temp('canvas-sort-');
         const first = join(base, 'first');
@@ -742,7 +847,7 @@ describe('parent chat following owned sessions', () => {
         spec(real, '001-a', 'A');
         symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
         const logs = [];
-        const server = await createSpecServer({ root: validateRoot(real), workingDirectory: link, log: message => logs.push(message) });
+        const server = await createSpecServer({ root: validateRoot(real), workingDirectory: link, discoverWorktrees: async () => [], log: message => logs.push(message) });
         try {
             assert.deepEqual(logs, []);
             assert.equal(server.snapshot.root, validateRoot(real));

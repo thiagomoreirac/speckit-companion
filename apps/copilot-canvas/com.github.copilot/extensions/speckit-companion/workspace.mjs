@@ -7,7 +7,7 @@ export function validateRoot(root) {
     if (typeof root !== 'string' || !root.trim() || !isAbsolute(root)) {
         throw new Error('Choose an absolute repository directory path.');
     }
-    const resolved = realpathSync(root);
+    const resolved = realpathSync.native(root);
     if (!statSync(resolved).isDirectory()) throw new Error('The repository path must be a directory.');
     return resolved;
 }

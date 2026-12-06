@@ -45,13 +45,21 @@
         <select class="search" id="coordinated-session" aria-describedby="coordinated-session-hint"></select>
         <p id="coordinated-session-hint" role="status"></p>
         <ul class="ecosystem-list" id="coordinated-open-only" aria-label="Coordinated sessions to open in Copilot" hidden></ul>
-        <label for="repository-root">Repository directory</label>
-        <div class="new-spec-row">
-            <input class="search" id="repository-root" type="text" placeholder="/absolute/path/to/repository" required>
-            <button class="btn btn-quiet" type="button" id="repository-browse">Browse…</button>
-            <button class="btn btn-quiet" type="submit">Use repository</button>
-            <button class="btn btn-quiet" type="button" id="repository-follow" hidden>Follow session</button>
+        <label for="repository-worktree">Worktree</label>
+        <div class="new-spec-row repository-worktree-row">
+            <select class="search" id="repository-worktree" aria-describedby="repository-worktree-hint"></select>
+            <button class="btn btn-quiet" type="button" id="repository-follow" hidden>Use current session</button>
         </div>
+        <p id="repository-worktree-hint" class="new-spec-hint" role="status" hidden></p>
+        <details id="repository-other">
+            <summary>Choose another repository</summary>
+            <label for="repository-root">Repository directory</label>
+            <div class="new-spec-row repository-worktree-row">
+                <input class="search" id="repository-root" type="text" required>
+                <button class="btn btn-quiet" type="button" id="repository-browse">Browse…</button>
+                <button class="btn btn-quiet" type="submit">Use this directory</button>
+            </div>
+        </details>
         <p id="repository-warning" role="status" hidden></p>
         <p id="settings-warning" class="settings-warning" role="alert" hidden></p>
         <div id="repository-children" role="group" aria-label="Sessions owned by this chat" hidden>
@@ -180,6 +188,7 @@
         <aside class="project-list">
             <div class="project-list-heading"><h2>Project files</h2><button class="btn btn-quiet" type="button" id="project-refresh">Refresh</button></div>
             <p>Instructions, agents, skills and Spec Kit files in this repository.</p>
+            <p id="project-repository-context" class="new-spec-hint" role="status"></p>
             <div id="project-groups"></div>
             <form id="project-create" class="report-create">
                 <h3>Create project guidance</h3>
