@@ -104,6 +104,16 @@ Review the source, target repository and package effects before applying each se
 
 Before using the Fyloss Figma 3.1.1 hooks, configure one Figma Design file in the owning Copilot session. Snapshot generation uses the Figma REST API and requires a personal access token with `file_content:read` and `file_metadata:read` for a single file. Follow [Fyloss's credential storage guide](https://github.com/Fyloss/spec-kit-figma/blob/07c1f331104702874267e1f3e96b7c9a3d615f72/docs/CREDENTIALS.md); never put the token in chat, in the board, or in the repository. For richer design context, sign in to the official Figma MCP server under **Customize → MCP**. That sign-in does not replace the REST token.
 
+### Local canvas development
+
+From a checkout of this repository, run `npm ci` once, then `npm run canvas:publish-local` whenever you want to use your current canvas code in other projects. The command builds the shared viewer and canvas, then publishes the complete canvas extension to `$COPILOT_HOME/extensions/speckit-companion`, defaulting to `~/.copilot/extensions/speckit-companion` (`C:\Users\<you>\.copilot\extensions\speckit-companion` on Windows). This is a personal extension, not a marketplace source: do not enter that path in **Add marketplace**.
+
+Publishing replaces the installed code, preserves its `artifacts` folder, and saves the previous installation under `$COPILOT_HOME/extension-backups/`. A linked installation is rejected rather than changing its target. Reload extensions in each existing session, or start a new session, to use the published snapshot. Unpublished edits stay in your checkout. A project-local extension with the same folder name takes precedence over the personal copy; this repository's loader deliberately uses the checkout's code.
+
+This publishes only the canvas. Companion's Spec Kit pipeline scripts still belong to each consuming project.
+
+### Manual canvas installation
+
 For a manual installation instead:
 
 <Steps>
