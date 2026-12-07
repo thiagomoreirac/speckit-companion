@@ -13,12 +13,7 @@ The page suite drives the board in the installed Google Chrome through `playwrig
 Clicking through the demo specs (`specs/_0N_demo-*`) can change their `.spec-context.json`. Restore them with `git restore specs/_0*` before committing.
 
 - **In this repo it already works.** `.github/extensions/speckit-companion/extension.mjs` loads the board from this folder.
-- **Trying it from a branch?** A project copy only shows up once it is merged, so point your user folder at your checkout:
-
-  ```bash
-  mkdir -p ~/.copilot/extensions/speckit-companion
-  echo "import '$PWD/apps/copilot-canvas/com.github.copilot/extensions/speckit-companion/extension.mjs';" > ~/.copilot/extensions/speckit-companion/extension.mjs
-  ```
+- **Trying it from a branch?** Publish a built snapshot to your personal extensions folder with `npm run canvas:publish-local`. See [the local development workflow](https://speckit-companion.dev/docs/install/#local-canvas-development) for the destination, backups and reload steps.
 
 ## How it's built
 
