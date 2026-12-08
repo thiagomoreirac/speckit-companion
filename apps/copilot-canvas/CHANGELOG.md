@@ -7,7 +7,7 @@ Changes to the **Copilot app canvas** are listed here. It is versioned on its ow
 ### Added
 
 - **Converge from the board.** Check an implemented or completed spec against its code. <!-- area: copilot-app -->
-- **Run commands with the right context.** Clarify a spec, check a plan, or analyze tasks, and give **Plan**, **Tasks**, and **Implement** scoped, accepted decisions.
+- **Run and review without chat commands.** Clarify, review specs and plans, and continue from revision-checked answers alongside commands carrying accepted decisions.
 - **See and review evidence in tabs.** Preview artifacts, see review status, generate missing evidence, and compare the exact revisions you choose to keep.
 - **Build workflows and configure extensions.** Edit nodes and hooks, inspect package catalogs, review installs, and configure compatible extensions from **Integrations**.
 - **Preview delivery before creating issues.** Check the destination repository, tasks and delivery owner before sending a GitHub issue request.

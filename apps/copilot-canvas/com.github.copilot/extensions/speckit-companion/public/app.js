@@ -5,6 +5,7 @@ import { createSettingsPage } from '/settings.js';
 import { createEcosystemView } from '/ecosystem.js';
 import { createRoutinesPage } from '/routines.js';
 import { createDecisionsPage } from '/decisions.js';
+import { createInputQueue } from '/input-requests.js';
 
 const params = new URLSearchParams(location.search);
 const token = params.get('token') ?? '';
@@ -174,6 +175,8 @@ const routinesPanel = $('routines-panel');
 const routinesToggle = $('routines-toggle');
 const decisionsPanel = $('decisions-panel');
 const decisionsToggle = $('decisions-toggle');
+const inputPanel = $('input-panel');
+const inputToggle = $('input-toggle');
 const boardTools = $('board-tools');
 const toolsToggle = $('board-tools-toggle');
 const specsReturn = $('specs-return');
@@ -200,9 +203,10 @@ const ecosystem = createEcosystemView({
 });
 const routines = createRoutinesPage({ api, el, root: () => state.snapshot?.root, notify: toast, sendResult: reportSend });
 const decisions = createDecisionsPage({ api, el, panel: decisionsPanel, root: () => state.snapshot?.root, sendResult: reportSend });
+const inputQueue = createInputQueue({ api, el, panel: inputPanel, toggle: inputToggle, root: () => state.snapshot?.root });
 
 function showBoardPanel(active) {
-    for (const [panel, toggle] of [[els.workflowPanel, els.workflowToggle], [els.businessPlanPanel, els.businessPlanToggle], [els.projectPanel, els.projectToggle], [settingsPanel, settingsToggle], [linkedWorkPanel, linkedWorkToggle], [routinesPanel, routinesToggle], [decisionsPanel, decisionsToggle]]) {
+    for (const [panel, toggle] of [[els.workflowPanel, els.workflowToggle], [els.businessPlanPanel, els.businessPlanToggle], [els.projectPanel, els.projectToggle], [settingsPanel, settingsToggle], [linkedWorkPanel, linkedWorkToggle], [routinesPanel, routinesToggle], [decisionsPanel, decisionsToggle], [inputPanel, inputToggle]]) {
         panel.hidden = panel !== active;
         toggle.setAttribute('aria-expanded', String(panel === active));
     }
@@ -248,6 +252,7 @@ function bindBoardTool(toggle, panel, onOpen) {
 bindBoardTool(settingsToggle, settingsPanel, () => settingsPage.open());
 bindBoardTool(linkedWorkToggle, linkedWorkPanel, () => linkedWorkPanel.replaceChildren(ecosystem.linkedWork()));
 bindBoardTool(routinesToggle, routinesPanel, () => routines.open(routinesPanel));
+bindBoardTool(inputToggle, inputPanel, () => inputQueue.open());
 decisionsToggle.addEventListener('click', () => {
     const open = decisionsPanel.hidden;
     closeBoardTools();
@@ -1607,6 +1612,7 @@ function applySnapshot(snapshot) {
     state.snapshotKey = key;
     const previous = state.snapshot;
     state.snapshot = snapshot;
+    inputQueue.refresh();
     if (rootChanged && !els.workflowPanel.hidden) showWorkflowView(workflowView);
     if (rootChanged && !els.businessPlanPanel.hidden) showBusinessPlanView();
     if (rootChanged && !linkedWorkPanel.hidden) linkedWorkPanel.replaceChildren(ecosystem.linkedWork());
@@ -1642,6 +1648,7 @@ function connect() {
         els.liveLabel.textContent = 'Reconnecting';
     });
     source.addEventListener('snapshot', (event) => applySnapshot(JSON.parse(event.data)));
+    source.addEventListener('input-changed', () => inputQueue.refresh());
     source.addEventListener('dedicated-work', (event) => {
         const { root, coordinatedSessions, dedicatedWork, deliveryLedger } = JSON.parse(event.data);
         if (root !== state.snapshot?.root) return;

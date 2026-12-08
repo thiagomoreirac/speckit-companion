@@ -7,6 +7,7 @@ import { CANVAS_DESCRIPTION, SPEC_COMMANDS, SYSTEM_RULE, dedicatedWorkPrompt, op
 import { linkedDraftStorage, rootSelection, validateRepositoryRoot, validateRoot } from './workspace.mjs';
 import { createDedicatedWork } from './work-handoff.mjs';
 import { readDeliveryRecord, reconcileDeliveryRecord } from './delivery-ledger.mjs';
+import { INPUT_REQUEST_RULE } from './input-requests.mjs';
 
 const CANVAS_ID = 'speckit-spec-board';
 const servers = new Map();
@@ -76,7 +77,7 @@ async function discoverChildren() {
 }
 
 const session = await joinSession({
-    systemMessage: { mode: 'append', content: SYSTEM_RULE },
+    systemMessage: { mode: 'append', content: `${SYSTEM_RULE}\n\n${INPUT_REQUEST_RULE}` },
     canvases: [
         createCanvas({
             id: CANVAS_ID,
@@ -92,6 +93,81 @@ const session = await joinSession({
                 },
             },
             actions: [
+                {
+                    name: 'list_workflow_review_gates',
+                    description: 'List the exact paused Companion workflow-engine review gates associated with this spec. Use the returned run, step and version as engineGate when publishing a request; never guess an association.',
+                    inputSchema: specInput,
+                    handler: ctx => {
+                        try { return serverFor(ctx).inputWorkflowGates(ctx.input.spec); }
+                        catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'publish_input_request',
+                    description: 'Publish a Companion clarification question or a required spec/plan review gate in Needs your input, then end the turn and wait. Never use for tool permissions, authentication, trust, or arbitrary external prompts. Repeating the same runId/key is idempotent.',
+                    inputSchema: {
+                        type: 'object', additionalProperties: false,
+                        properties: {
+                            spec: specInput.properties.spec,
+                            runId: { type: 'string', minLength: 1, maxLength: 120, description: 'Stable identity naming this paused command/run, retained when the response resumes it.' },
+                            key: { type: 'string', minLength: 1, maxLength: 120 },
+                            kind: { type: 'string', enum: ['clarification', 'review-spec', 'review-plan'] },
+                            title: { type: 'string', minLength: 1, maxLength: 160 },
+                            question: { type: 'string', minLength: 1, maxLength: 2000 },
+                            explanation: { type: 'string', minLength: 1, maxLength: 4000 },
+                            engineGate: {
+                                type: 'object', additionalProperties: false,
+                                properties: {
+                                    run: { type: 'string', minLength: 1 },
+                                    step: { type: 'string', minLength: 1 },
+                                    version: { type: 'string', minLength: 64, maxLength: 64 },
+                                },
+                                required: ['run', 'step', 'version'],
+                                description: 'Exact gate returned by list_workflow_review_gates, with only run, step and version. Set runId to the gate run.',
+                            },
+                            recommended: { type: 'string', minLength: 1, maxLength: 80 },
+                            options: { type: 'array', maxItems: 6, items: {
+                                type: 'object', additionalProperties: false,
+                                properties: { value: { type: 'string', minLength: 1, maxLength: 80 }, label: { type: 'string', minLength: 1, maxLength: 160 }, description: { type: 'string', minLength: 1, maxLength: 1000 } },
+                                required: ['value', 'label'],
+                            } },
+                        },
+                        required: ['spec', 'runId', 'key', 'kind', 'title', 'question'],
+                    },
+                    handler: async ctx => {
+                        try { return await serverFor(ctx).publishInput(ctx.input); }
+                        catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'read_input_request',
+                    description: 'Read a durable Companion request and its user response. Verify the expected version and answer.id from the continuation before applying it. A pending request means stop and wait; never answer it for the user.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        spec: specInput.properties.spec, id: { type: 'string', minLength: 36, maxLength: 36 },
+                    }, required: ['spec', 'id'] },
+                    handler: ctx => {
+                        try {
+                            const row = serverFor(ctx).inputDetail(ctx.input.spec, ctx.input.id);
+                            if (row.sessionId !== session.sessionId) throw new Error('Read the response in its owning session.');
+                            if (row.status === 'stale' && row.answer) throw new Error('The document changed after the answer. Publish a fresh request before applying it.');
+                            return row;
+                        } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'acknowledge_input_response',
+                    description: 'Owning session only: after actually applying the stored user answer, record the exact answer ID and outcome. This confirms resumption, not a permission or another review gate.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        spec: specInput.properties.spec,
+                        id: { type: 'string', minLength: 36, maxLength: 36 },
+                        answerId: { type: 'string', minLength: 36, maxLength: 36 },
+                        outcome: { type: 'string', minLength: 1, maxLength: 1000 },
+                    }, required: ['spec', 'id', 'answerId', 'outcome'] },
+                    handler: async ctx => {
+                        try { return await serverFor(ctx).acknowledgeInput(ctx.input); }
+                        catch (error) { throw specError(error); }
+                    },
+                },
                 {
                     name: 'select_root',
                     description: 'Select and save the absolute repository directory to scan. Use when the board is open in a Project chat rather than a repository checkout: pass the worktree path of the coordinated session that owns the repository (from the session\'s own details), never a guessed or most-recent one.',
@@ -490,6 +566,7 @@ const session = await joinSession({
                     if (!savedRoot && ctx.input?.root) selection.write(resolvedRoot);
                     entry = await createSpecServer({
                         root: resolvedRoot,
+                        sessionId: session.sessionId,
                         workingDirectory: current,
                         instanceId: ctx.instanceId,
                         manual: Boolean(savedRoot || ctx.input?.root),

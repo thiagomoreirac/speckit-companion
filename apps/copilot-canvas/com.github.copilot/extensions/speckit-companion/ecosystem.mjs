@@ -731,10 +731,12 @@ export function inspectWorkflowRun(root, id) {
     const step = stepId && Object.hasOwn(run.step_results ?? {}, stepId) ? run.step_results[stepId] : null;
     const output = step?.output;
     const feature = typeof run.inputs?.feature_dir === 'string' && projectPath(root, run.inputs.feature_dir, 'directory') ? run.inputs.feature_dir : null;
-    const definition = feature && run.status === 'paused' && step?.type === 'gate' && step.status === 'paused'
+    const hasCompanionRequest = run.workflow_id === 'speckit-companion' && typeof run.inputs?.spec === 'string' && run.inputs.spec.length <= 10000;
+    const definition = (feature || hasCompanionRequest) && run.status === 'paused' && step?.type === 'gate' && step.status === 'paused'
         ? readMetadata(root, `${folder}/workflow.yml`) : null;
     return {
         id, workflow: run.workflow_id, status: run.status, gate: stepId, updatedAt: run.updated_at, feature,
+        request: typeof run.inputs?.spec === 'string' && run.inputs.spec.length <= 10000 ? run.inputs.spec : null,
         message: typeof output?.message === 'string' ? output.message.slice(0, 2000) : null,
         reviewVersion: definition ? digest(`${digest(bytes)}:${digest(definition)}`) : null,
         choices: Array.isArray(output?.options) ? output.options.filter(value => typeof value === 'string').slice(0, 20) : [],

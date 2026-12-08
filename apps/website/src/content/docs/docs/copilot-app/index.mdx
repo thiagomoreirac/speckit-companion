@@ -35,6 +35,18 @@ When the agent creates a spec, writes `plan.md` or ticks a task, the board updat
 
 You can also drive the board from the chat. Ask "which specs are still open?" or "show me the export spec" and the board follows.
 
+## Answer and review in the canvas
+
+Open **Needs your input** in the header for Companion clarification questions and required spec or plan reviews. Each request names its spec and paused command, explains the decision, and presents choices with tradeoffs. Recommendations are marked but never selected for you. Choose an option or **Something else**, add your answer, and press **Send answer and continue**. A review shows the spec or plan beside **Approve and continue** and **Request changes**; describe the changes when rejecting the current draft.
+
+Requests and answers live in the spec's shared context record and survive reopening the canvas. A review is tied to exact document revisions, including the specification behind a plan. If a document changes before submission, Companion refuses the old answer; press **Request fresh review** to ask the same command to re-evaluate it without typing in chat. Submitting twice does not dispatch the same response twice. A paused request also blocks another step button for that spec until the command applies the answer.
+
+When a Companion workflow-engine run pauses at a spec or plan gate, the owning agent can publish it here too. The request pins the paused run and workflow definition as well as the documents; an approval asks the agent to resume only that gate. Requested changes keep the engine paused for a fresh review. Runs that cannot be matched uniquely to a spec are not offered.
+
+**Answer sent** means the session accepted the continuation, not that work resumed. **Answer applied** appears only after the agent reads the stored response, applies it, and acknowledges the outcome. Known non-delivery keeps the answer and offers **Retry sending saved answer**. Uncertain delivery requires checking the owning session; the board does not automatically resend. Requests belonging to another session cannot be answered from the current session unless that exact session is selected through the existing binding.
+
+This is a Companion decision interface, not a replacement for the host's security UI. Tool permissions, repository trust, authentication, and prompts from external terminal tools keep their native surfaces. Automated validation remains evidence in the Overview, not a human approval checkbox. Commands must publish structured requests through the canvas actions; arbitrary chat questions are not scraped or converted. When publication is unavailable, commands use the host's ordinary question surface and report that the canvas did not capture the request.
+
 ## Choose the repository
 
 By default the board follows its own session. It starts in the session's working directory and moves when the runtime reports that directory changed, for example when the session enters a new worktree. An attached Git checkout stays selected even when it has no specs. Each chat and each sub-session runs its own board, so parallel sessions in different worktrees never affect each other.

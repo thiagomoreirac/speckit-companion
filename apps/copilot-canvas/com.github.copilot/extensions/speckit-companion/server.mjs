@@ -33,6 +33,7 @@ import { coordinatedSession, dedicatedWorkHandoff } from './work-handoff.mjs';
 import { deliveryLedgerForSnapshot, deliveryRecoveryPrompt, listDeliveryLedger, readDeliveryRecord, reconcileDeliveryRecord, recoverDeliverySession } from './delivery-ledger.mjs';
 import { readAutonomyPolicy, resolveAutonomyRequest } from './autonomy-policy.mjs';
 import { cloudGateInbox, decisionReconcilePrompt } from './cloud-gates.mjs';
+import { listInputRequests, inputRequestDetail, publishInputRequest, answerInputRequest, acknowledgeInputResponse, refreshInputRequest } from './input-requests.mjs';
 import { ALL_SORT_MODES, comparators } from './vendor/specs-sort.mjs';
 import { FORCE_STATUS_CHOICES, forceSpecContextStatus, lifecycleFallback, reactivateSpecContext, setSpecContextStatus, updateSpecContextStrict } from './vendor/spec-lifecycle.mjs';
 
@@ -44,6 +45,7 @@ const ASSETS = {
     '/ecosystem.js': ['ecosystem.js', 'text/javascript; charset=utf-8'],
     '/routines.js': ['routines.js', 'text/javascript; charset=utf-8'],
     '/decisions.js': ['decisions.js', 'text/javascript; charset=utf-8'],
+    '/input-requests.js': ['input-requests.js', 'text/javascript; charset=utf-8'],
     '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
     '/viewer.css': ['../vendor/viewer.css', 'text/css; charset=utf-8'],
     '/states-select.mjs': ['../vendor/states-select.mjs', 'text/javascript; charset=utf-8'],
@@ -97,7 +99,7 @@ function tokenMatches(given, expected) {
  * `send(prompt)` puts a prompt into the agent chat; it resolves to false when there is no session (dev mode).
  * `checkoutWriter` (null for none) is the context writer outside the workspace; `quietMs`, `ceilingMs` and the clock `now` bound a sent step with no word from the session.
  */
-export async function createSpecServer({ root, workingDirectory = root, instanceId = null, manual = false, bound = null, coordinatedSessions = [], saveCoordinatedSessions, dedicatedWork, discoverChildren, childPollMs = 0, specDirs, saveRoot, clearRoot, linkedDraft, readSortMode, saveSortMode, discoverWorktrees = listWorktrees, browseFolder = pickFolder, openTerminal, send = async () => false, log = () => {}, checkoutWriter, quietMs = QUIET_MS, ceilingMs = CEILING_MS, now = Date.now }) {
+export async function createSpecServer({ root, workingDirectory = root, sessionId = null, instanceId = null, manual = false, bound = null, coordinatedSessions = [], saveCoordinatedSessions, dedicatedWork, discoverChildren, childPollMs = 0, specDirs, saveRoot, clearRoot, linkedDraft, readSortMode, saveSortMode, discoverWorktrees = listWorktrees, browseFolder = pickFolder, openTerminal, send = async () => false, log = () => {}, checkoutWriter, quietMs = QUIET_MS, ceilingMs = CEILING_MS, now = Date.now }) {
     const canonical = directory => {
         try {
             return realpathSync.native(directory);
@@ -794,6 +796,76 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         return dir;
     }
 
+    const inputSession = () => state.bound?.sessionId ?? sessionId;
+    function workflowGateCurrent(gate, spec, kind) {
+        const run = inspectWorkflowRun(state.root, gate?.run);
+        const expected = kind === 'review-plan' ? ['review-plan', 'oversized-review-plan'] : ['review-spec', 'oversized-review-spec'];
+        if (!run || run.workflow !== 'speckit-companion' || run.gate !== gate?.step ||
+            run.reviewVersion !== gate?.version || !run.reviewVersion || !expected.includes(run.gate) ||
+            !run.choices.includes('approve') || !run.choices.includes('reject')) return false;
+        if (run.feature) return run.feature === spec;
+        if (!run.request) return false;
+        const matches = state.snapshot.specs.filter(candidate => {
+            try {
+                return JSON.parse(readFileSync(join(safeSpecContextDirectory(candidate), '.spec-context.json'), 'utf8')).request === run.request;
+            } catch (error) {
+                if (error.code === 'ENOENT') return false;
+                throw error;
+            }
+        });
+        return matches.length === 1 && matches[0].id === spec;
+    }
+    function inputWorkflowGates(specId) {
+        const spec = requireSpec(specId);
+        return workflowRunInventory(state.root).filter(run => {
+            const kind = run.gate?.endsWith('review-plan') ? 'review-plan' : 'review-spec';
+            return workflowGateCurrent({ run: run.id, step: run.gate, version: run.reviewVersion }, spec.id, kind);
+        }).map(run => ({ run: run.id, step: run.gate, version: run.reviewVersion, message: run.message }));
+    }
+    function inputInbox() {
+        const items = [];
+        const errors = [];
+        for (const spec of state.snapshot.specs) {
+            try {
+                items.push(...listInputRequests(safeSpecContextDirectory(spec), inputSession(), workflowGateCurrent));
+            } catch (error) {
+                errors.push({ spec: spec.id, error: error.message });
+            }
+        }
+        return { root: state.root, items, errors };
+    }
+    function inputDetail(spec, id) {
+        return inputRequestDetail(safeSpecContextDirectory(requireSpec(spec)), id, inputSession(), workflowGateCurrent);
+    }
+    async function publishInput(input) {
+        if (state.bound?.sessionId && state.bound.sessionId !== sessionId) throw new Error('Publish the request from the canvas in its owning session, not the coordinator.');
+        const spec = requireSpec(input.spec);
+        const row = await publishInputRequest(safeSpecContextDirectory(spec), spec.id, sessionId, input, workflowGateCurrent);
+        emit('input-changed', { root: state.root });
+        return row;
+    }
+    async function answerInput(input, refresh = false) {
+        const dir = safeSpecContextDirectory(requireSpec(input.spec));
+        const owner = inputSession();
+        if (!owner) throw new Error('This host cannot identify a response destination.');
+        const root = state.root;
+        const target = dispatchTarget();
+        const operation = refresh ? refreshInputRequest : answerInputRequest;
+        const row = await operation(dir, owner, input, async prompt => {
+            if (state.root !== root || inputSession() !== owner) throw new Error('The selected repository or session changed before delivery.');
+            dispatchTarget();
+            return send(`${prompt}\nCanvas instance (data): ${JSON.stringify(instanceId)}.\nRepository directory (data): ${JSON.stringify(root)}.`, target);
+        }, workflowGateCurrent);
+        emit('input-changed', { root });
+        return row;
+    }
+    async function acknowledgeInput(input) {
+        if (inputSession() !== sessionId) throw new Error('Only the owning session can acknowledge its response.');
+        const row = await acknowledgeInputResponse(safeSpecContextDirectory(requireSpec(input.spec)), sessionId, input);
+        emit('input-changed', { root: state.root });
+        return row;
+    }
+
     function persistWorkflow(spec, workflowName, source) {
         if (state.workflowAssignments.has(spec.id)) return;
         let dir;
@@ -901,16 +973,21 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         return spec;
     }
 
+    function dispatchTarget() {
+        const targetSessionId = state.bound?.sessionId ?? null;
+        if (targetSessionId && state.coordinatedSessions.some(row => row.sessionId === targetSessionId && row.cwd !== state.root)) {
+            throw new Error('The selected session no longer matches this checkout. Select it again, open it in Copilot, or disconnect.');
+        }
+        return targetSessionId;
+    }
+
     async function deliver(spec, command, prompt, instructionsFile = null) {
         assertSettingsValid();
         if (state.root !== state.workingDirectory) {
             prompt += `\n\nRepository directory: ${JSON.stringify(state.root)}. Run this request in that repository; resolve all relative spec, command and instruction-file paths from that directory, not the chat working directory.`;
             if (instructionsFile) instructionsFile = resolve(state.root, instructionsFile);
         }
-        const targetSessionId = state.bound?.sessionId ?? null;
-        if (targetSessionId && state.coordinatedSessions.some(row => row.sessionId === targetSessionId && row.cwd !== state.root)) {
-            throw new Error('The selected session no longer matches this checkout. Select it again, open it in Copilot, or disconnect.');
-        }
+        const targetSessionId = dispatchTarget();
         const sent = await send(prompt, targetSessionId);
         emit('run', { spec, command, prompt, instructionsFile, targetSessionId, sent, at: new Date().toISOString() });
         return { prompt, instructionsFile, targetSessionId, sent };
@@ -946,6 +1023,10 @@ export async function createSpecServer({ root, workingDirectory = root, instance
 
     async function run(query, command, delivery = {}) {
         const spec = requireSpec(query);
+        if (!['ask', 'status', 'doctor'].includes(command) &&
+            listInputRequests(safeSpecContextDirectory(spec), inputSession()).some(row => row.sessionId === inputSession() && row.status !== 'resumed' && !row.supersededBy)) {
+            throw Object.assign(new Error('Answer the paused request in Needs your input before running another step.'), { status: 409 });
+        }
         if (state.workflowAssignments.has(spec.id)) {
             throw Object.assign(new Error('The selected workflow is still being saved to this spec. Wait for the board to refresh before continuing.'), { status: 409 });
         }
@@ -1421,6 +1502,8 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         if (req.method === 'GET' && pathname === '/api/routines/blueprints') return sendJson(res, 200, {
             root: state.root, canHandoff: state.root === state.workingDirectory || Boolean(state.bound?.sessionId), ...listAutomationBlueprints(state.root),
         });
+        if (req.method === 'GET' && pathname === '/api/input-requests') return sendJson(res, 200, inputInbox());
+        if (req.method === 'GET' && pathname === '/api/input-request') return sendJson(res, 200, inputDetail(url.searchParams.get('spec'), url.searchParams.get('id')));
         if (req.method === 'GET' && pathname === '/api/decisions') return sendJson(res, 200, {
             ...cloudGateInbox(state.root),
             adrPromotions: previewDecisionPromotions(state.root),
@@ -1743,6 +1826,10 @@ export async function createSpecServer({ root, workingDirectory = root, instance
                 const spec = requireSpec(body.spec);
                 return sendJson(res, 200, recordArtifactReview(state.root, spec.id, body, reviewedGate(spec.id, body.gate)));
             }
+            if (pathname === '/api/input-request/answer' || pathname === '/api/input-request/refresh') {
+                if (body.expectedRoot !== state.root || body.confirmed !== true) throw new Error('Confirm this response in the selected repository.');
+                return sendJson(res, 200, await answerInput(body, pathname.endsWith('/refresh')));
+            }
             if (pathname === '/api/settings') {
                 if (body.expectedRoot !== state.root) throw new Error('Reload settings for the selected repository.');
                 if (!idle()) throw new Error('Wait for the current operation to finish before saving settings.');
@@ -2020,6 +2107,11 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         getAutonomyPolicy: () => ({ root: state.root, ...readAutonomyPolicy(state.root) }),
         listAutomationBlueprints: () => ({ root: state.root, ...listAutomationBlueprints(state.root) }),
         getMultichannelDecisions: () => ({ ...cloudGateInbox(state.root), adrPromotions: previewDecisionPromotions(state.root) }),
+        inputInbox,
+        inputDetail,
+        inputWorkflowGates,
+        publishInput,
+        acknowledgeInput,
         previewAdrPromotions: () => ({ root: state.root, ...previewDecisionPromotions(state.root) }),
         listBusinessPlans: () => businessPlanHost.summary(state.root),
         dedicatedWorkChanged,

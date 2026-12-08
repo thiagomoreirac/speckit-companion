@@ -55,6 +55,28 @@ body {
 
 [hidden] { display: none !important; }
 
+.input-layout { display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); gap: 28px; }
+.input-list { display: flex; flex-direction: column; gap: 8px; }
+.input-list .btn { display: block; text-align: left; white-space: normal; overflow-wrap: anywhere; padding: 12px; }
+.input-list .btn[aria-pressed="true"] { background: var(--bg-elevated); border-color: var(--border-hover); }
+.input-list span { display: block; margin-top: 4px; }
+.input-detail { min-width: 0; max-width: 75ch; overflow-wrap: anywhere; }
+.input-detail h3 { margin: 0 0 12px; color: var(--text-primary); }
+.input-identity { font-family: var(--font-mono); font-size: 12px; }
+.input-explanation { white-space: pre-wrap; }
+.input-choices { margin: 24px 0 16px; padding: 0; border: 0; }
+.input-choices legend { font-weight: 600; margin-bottom: 12px; }
+.input-choices label { display: flex; align-items: baseline; gap: 10px; padding: 10px 0; }
+.input-tradeoff { display: block; margin-top: 4px; }
+.input-detail textarea { display: block; width: 100%; margin-top: 8px; padding: 10px; background: var(--bg-inset); color: var(--text-body); border: 1px solid var(--border); border-radius: var(--radius-sm); font: inherit; resize: vertical; }
+.input-detail .btn { white-space: normal; }
+.input-evidence { margin-top: 28px; border-top: 1px solid var(--border); padding-top: 16px; }
+.input-evidence summary { cursor: pointer; font-weight: 600; }
+.input-evidence pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+#input-panel { padding: 24px; }
+#input-toggle { white-space: normal; }
+@media (max-width: 760px) { .input-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; } }
+
 button { font: inherit; color: inherit; }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

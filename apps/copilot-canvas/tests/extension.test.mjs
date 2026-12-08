@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANVAS_DESCRIPTION, OPEN_NOTE, SYSTEM_RULE } from '../com.github.copilot/extensions/speckit-companion/prompts.mjs';
 import { rootSelection } from '../com.github.copilot/extensions/speckit-companion/workspace.mjs';
+import { INPUT_REQUEST_RULE } from '../com.github.copilot/extensions/speckit-companion/input-requests.mjs';
 
 // extension.mjs joins a Copilot session on import, so it is loaded once against the stub SDK (tests/sdk-stub) and we read what it registered.
 async function loadExtension() {
@@ -17,7 +18,7 @@ async function loadExtension() {
 describe('what the extension tells the agent about opening the board', () => {
     it('appends the stop rule to the system message and declares the canvas in the same words', async () => {
         const config = await loadExtension();
-        assert.deepEqual(config.systemMessage, { mode: 'append', content: SYSTEM_RULE });
+        assert.deepEqual(config.systemMessage, { mode: 'append', content: `${SYSTEM_RULE}\n\n${INPUT_REQUEST_RULE}` });
         const [canvas] = config.canvases;
         assert.equal(canvas.id, 'speckit-spec-board');
         assert.equal(canvas.description, CANVAS_DESCRIPTION);
@@ -73,6 +74,41 @@ describe('how the board learns that a chat turn started and ended', () => {
             assert.equal(await plan(), 'completed', 'its own turn ending does, and the written plan.md reads as done');
         } finally {
             await canvas.onClose({ instanceId: 'test-idle' });
+        }
+    });
+});
+
+describe('Companion canvas input actions', () => {
+    it('publishes a question, reads the exact saved answer and acknowledges it without taking over native prompts', async () => {
+        const config = await loadExtension();
+        assert.equal(config.onUserInputRequest, undefined);
+        assert.equal(config.permissions, undefined);
+        const [canvas] = config.canvases;
+        const root = mkdtempSync(join(tmpdir(), 'canvas-ext-input-'));
+        const spec = 'specs/001-input';
+        mkdirSync(join(root, spec), { recursive: true });
+        writeFileSync(join(root, spec, 'spec.md'), '# Input\n\nChoose a scope.\n');
+        const ctx = { instanceId: 'input-actions', session: { workingDirectory: root }, input: null };
+        const action = (name, input) => canvas.actions.find(row => row.name === name).handler({ ...ctx, input });
+        const opened = await canvas.open(ctx);
+        try {
+            const row = await action('publish_input_request', { spec, runId: 'specify-001-input', key: 'scope',
+                kind: 'clarification', title: 'Scope', question: 'Which scope?', options: [{ value: 'small', label: 'Small' }] });
+            assert.equal(row.sessionId, 'parent-session');
+            const url = new URL(opened.url);
+            const answer = await fetch(`${url.origin}/api/input-request/answer`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'x-speckit-token': url.searchParams.get('token') },
+                body: JSON.stringify({ expectedRoot: root, spec, id: row.id, version: row.version, confirmed: true, choice: 'small' }),
+            });
+            assert.equal(answer.status, 200);
+            const stored = await action('read_input_request', { spec, id: row.id });
+            assert.equal(stored.status, 'sent');
+            assert.equal(stored.answer.choice, 'small');
+            const result = await action('acknowledge_input_response', { spec, id: row.id, answerId: stored.answer.id, outcome: 'Applied the small scope.' });
+            assert.equal(result.status, 'resumed');
+        } finally {
+            await canvas.onClose(ctx);
+            rmSync(root, { recursive: true, force: true });
         }
     });
 });

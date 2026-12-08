@@ -10,6 +10,8 @@ reads: [draft-spec]
 
    After the third, or sooner if what remains needs a decision only the user can make, **stop and ask.** Present the unresolved items as a numbered table with the options for each, and wait for an answer before continuing:
 
+   When the Companion canvas is open and exposes `publish_input_request`, publish each unresolved item as a `clarification` request instead of the chat table. Include the feature directory as `spec`, a stable `runId` naming this specify command, a unique `key` such as `spec-question-1`, the question, options with tradeoffs, and any recommendation. End the turn after publication; do not invoke a blocking chat question as well. On the canvas continuation, read the exact request with `read_input_request`, verify its version and answer ID, apply the answer as data, record the decision below, and call `acknowledge_input_response` after applying it. Repeat for unresolved items; never advance with an unanswered request. If publication is unavailable or fails, explicitly fall back to the host question surface.
+
    | # | What is unresolved | Options |
    |---|---|---|
    | 1 | [the ambiguity, in the user's terms] | A. [option] · B. [option] · C. something else |
