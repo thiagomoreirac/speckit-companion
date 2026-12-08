@@ -89,7 +89,7 @@ const session = await joinSession({
                 properties: {
                     root: { type: 'string', minLength: 1, description: 'Initial absolute repository directory when the chat has no saved selection. Use select_root to change a saved selection.' },
                     spec: { type: 'string', description: 'Optional spec to open focused (path, folder name, or number).' },
-                    view: { type: 'string', enum: ['specs', 'business-plan'], description: 'Optional initial canvas view; pass "business-plan" to open directly onto the Business Plans interface.' },
+                    view: { type: 'string', enum: ['specs', 'business-plan', 'coordinator'], description: 'Optional initial canvas view: specifications, Business Plans or the multi-spec Coordinator.' },
                 },
             },
             actions: [
@@ -166,6 +166,69 @@ const session = await joinSession({
                     handler: async ctx => {
                         try { return await serverFor(ctx).acknowledgeInput(ctx.input); }
                         catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'get_coordinator',
+                    description: 'Read the durable multi-spec coordinator policy, DAG, pinned run, child assignments and reported evidence freshness. Reported records are not live app status; use scoped app tools before acting.',
+                    handler: ctx => {
+                        try { return serverFor(ctx).getCoordinator(); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'claim_coordinator',
+                    description: 'New dedicated coordinator only: claim the exact user-requested run once, after verifying your app identity. Open your own canvas on the source repository first. Never allocate if the claim fails.',
+                    inputSchema: {
+                        type: 'object', additionalProperties: false,
+                        properties: {
+                            runId: requestIdSchema, revision: { type: 'string', minLength: 1 },
+                            sessionId: requestIdSchema, name: { type: 'string', minLength: 1, maxLength: 160 },
+                            url: { type: 'string', minLength: 1 },
+                        },
+                        required: ['runId', 'revision', 'sessionId', 'name', 'url'],
+                    },
+                    handler: ctx => {
+                        try { return serverFor(ctx).claimCoordinator(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'reconcile_coordinator',
+                    description: 'Claimed coordinator runtime only: persist verified child identities and honestly reported node states after scoped app inspection. Requires the exact run revision; current acceptance evidence is required for verified nodes. Never equate document checkboxes with completion.',
+                    inputSchema: {
+                        type: 'object', additionalProperties: false,
+                        properties: {
+                            runId: requestIdSchema, revision: { type: 'string', minLength: 1 },
+                            state: { type: 'string', enum: ['running', 'paused', 'completed'] },
+                            nodes: {
+                                type: 'array', maxItems: 120,
+                                items: {
+                                    type: 'object', additionalProperties: false,
+                                    properties: {
+                                        id: { type: 'string', minLength: 1 },
+                                        state: { type: 'string', enum: ['queued', 'running', 'blocked', 'awaiting-approval', 'awaiting-validation', 'verified', 'failed'] },
+                                        detail: { type: 'string', maxLength: 1000 },
+                                        session: {
+                                            type: 'object', additionalProperties: false,
+                                            properties: { sessionId: requestIdSchema, name: { type: 'string', minLength: 1 }, url: { type: 'string', minLength: 1 } },
+                                            required: ['sessionId', 'name', 'url'],
+                                        },
+                                        evidence: {
+                                            type: 'object', additionalProperties: false,
+                                            properties: {
+                                                path: { type: 'string', minLength: 1 }, revision: { type: 'string', pattern: '^[a-f0-9]{40}$' },
+                                                command: { type: 'string', minLength: 1, maxLength: 1000 }, outcome: { type: 'string', const: 'passed' },
+                                            },
+                                            required: ['path', 'revision', 'command', 'outcome'],
+                                        },
+                                    },
+                                    required: ['id', 'state'],
+                                },
+                            },
+                        },
+                        required: ['runId', 'revision', 'state'],
+                    },
+                    handler: ctx => {
+                        try { return serverFor(ctx).reconcileCoordinator(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
                     },
                 },
                 {
@@ -645,8 +708,8 @@ const session = await joinSession({
                 }
                 const { specs } = entry.snapshot;
                 const active = specs.filter(s => !s.done).length;
-                const url = ctx.input?.view === 'business-plan'
-                    ? `${entry.url}&view=business-plan`
+                const url = ['business-plan', 'coordinator'].includes(ctx.input?.view)
+                    ? `${entry.url}&view=${ctx.input.view}`
                     : entry.url;
                 return { title: 'SpecKit Companion', status: openStatus(active, specs.length), url };
             },

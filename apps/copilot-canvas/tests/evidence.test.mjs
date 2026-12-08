@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { artifactProjection } from '../com.github.copilot/extensions/speckit-companion/evidence-artifacts.mjs';
+import { artifactProjection, orderedHookArtifacts } from '../com.github.copilot/extensions/speckit-companion/evidence-artifacts.mjs';
+import { evidenceGenerationRequest } from '../com.github.copilot/extensions/speckit-companion/ecosystem.mjs';
 import { createSpecServer } from '../com.github.copilot/extensions/speckit-companion/server.mjs';
 
 const spec = 'specs/001-example';
@@ -28,6 +29,78 @@ async function fixture(t) {
 }
 
 describe('Evidence workbench', () => {
+    it('keeps documents readable and reports invalid hook metadata explicitly', async t => {
+        const { root, call } = await fixture(t);
+        mkdirSync(join(root, '.specify'));
+        writeFileSync(join(root, '.specify', 'extensions.yml'), 'hooks:\n  after_plan: [\n');
+        const response = await call(`/api/spec?id=${spec}`);
+        assert.equal(response.status, 200);
+        const detail = await response.json();
+        assert.match(detail.documents[0].html, /Example/);
+        assert.match(detail.hookArtifactsError, /Hook artifacts unavailable/);
+    });
+
+    it('reviews Wireframe preflight and rejects changed inputs or existing SVG outputs before dispatch', async t => {
+        const { root, write, call, sends } = await fixture(t);
+        const skill = 'speckit-wireframe-generate';
+        mkdirSync(join(root, '.github', 'skills', skill), { recursive: true });
+        writeFileSync(join(root, '.github', 'skills', skill, 'SKILL.md'), '# Generate\n\nMandatory preflight.');
+        mkdirSync(join(root, '.specify', 'extensions', 'wireframe', 'commands'), { recursive: true });
+        writeFileSync(join(root, '.specify', 'extensions', 'wireframe', 'commands', 'generate.md'), '# Generate');
+        writeFileSync(join(root, '.specify', 'integration.json'), '{"integration":"copilot"}');
+        writeFileSync(join(root, '.specify', 'extensions', '.registry'), JSON.stringify({
+            extensions: { wireframe: { version: '0.1.1', enabled: true, registered_skills: [skill] } },
+        }));
+        const generator = 'wireframe';
+        assert.equal((await call('/api/evidence/generation-preview', { generator, fidelity: 'high' })).status, 400);
+        const preview = async () => {
+            const response = await call('/api/evidence/generation-preview', { generator, fidelity: 'both' });
+            assert.equal(response.status, 200);
+            return response.json();
+        };
+        const first = await preview();
+        assert.equal(first.output, `${spec}/wireframes`);
+        assert.equal(first.overwrite, false);
+        const request = evidenceGenerationRequest(root, spec, generator, 'both');
+        assert.match(request.prompt, /mandatory preflight.*approval for exact screens and output paths/);
+        assert.match(request.prompt, /Do not sign off designs, edit spec\.md/);
+        write('spec.md', '# Changed feature');
+        assert.equal((await call('/api/evidence/generate', { generator, fidelity: 'both', revision: first.revision })).status, 400);
+        assert.equal(sends.length, 0);
+        const second = await preview();
+        mkdirSync(join(root, spec, 'wireframes'));
+        write('wireframes/01-screen.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>');
+        assert.equal((await call('/api/evidence/generate', { generator, fidelity: 'both', revision: second.revision })).status, 400);
+        assert.equal(sends.length, 0);
+        const update = await preview();
+        assert.equal(update.overwrite, true);
+        assert.notEqual(update.outputRevision, second.outputRevision);
+        assert.equal((await call('/api/evidence/generate', { generator, fidelity: 'both', revision: update.revision })).status, 200);
+        assert.equal(sends.length, 1);
+        assert.match(sends[0][0], /--theme both/);
+        const inventory = await call(`/api/evidence?id=${spec}`).then(response => response.json());
+        assert.equal(inventory.files.find(file => file.path.endsWith('/01-screen.svg')).role, 'design');
+        assert.equal(readFileSync(join(root, spec, 'wireframes', '01-screen.svg'), 'utf8'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    });
+
+    it('orders configured artifact boundaries without treating files or screenshot hooks as generation proof', () => {
+        const files = [{ path: `${spec}/wireframes/01-screen.svg` }, { path: `${spec}/data-model-diagram.mmd` }];
+        const generators = [
+            { id: 'wireframe', output: `${spec}/wireframes`, directory: true, label: 'SVG wireframes' },
+            { id: 'data-model-diagram', output: `${spec}/data-model-diagram.mmd`, label: 'Data model diagram' },
+        ];
+        const bindings = [
+            { extension: 'data-model-diagram', step: 'plan', when: 'after', index: 1, command: 'speckit.data-model-diagram.generate' },
+            { extension: 'wireframe', step: 'implement', when: 'after', index: 0, command: 'speckit.wireframe.screenshots' },
+            { extension: 'wireframe', step: 'plan', when: 'before', index: 0, command: 'speckit.wireframe.review' },
+            { extension: 'wireframe', step: 'specify', when: 'after', index: 2, command: 'speckit.wireframe.generate' },
+        ];
+        const result = orderedHookArtifacts(spec, files, bindings, generators);
+        assert.deepEqual(result.map(item => `${item.when}_${item.step}`), ['after_specify', 'before_plan', 'after_plan']);
+        assert.ok(result.every(item => item.provenance === 'configured-boundary'));
+        assert.equal(result[0].files[0].path, files[0].path);
+        assert.equal(orderedHookArtifacts(spec, [], bindings, generators)[0].files.length, 0);
+    });
     it('reviews a create-only local SVG and rejects stale inputs or an occupied output without dispatch', async t => {
         const { root, write, call, sends } = await fixture(t);
         const get = () => call(`/api/evidence/generators?id=${spec}`).then(response => response.json());

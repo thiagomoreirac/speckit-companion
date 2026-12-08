@@ -44,6 +44,7 @@ async function call(board, path, { method = 'GET', body } = {}) {
     const res = await fetch(`http://127.0.0.1:${board.port}${path}`, {
         method,
         headers: {
+            'connection': 'close',
             'x-speckit-token': board.token,
             ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
         },

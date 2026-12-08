@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'node:test';
@@ -84,6 +84,91 @@ it('refuses stale reviews and unsupported or out-of-scope settings', async t => 
     assert.equal((await post('', { id: 'not-registered' })).status, 400);
     writeFileSync(manifest, 'extension: {id: example-reporter, version: 1.2.3}\nprovides:\n  config:\n    - name: ../../other.yml\n');
     assert.match((await post('')).data.problem, /unsafe or duplicate/);
+});
+
+it('edits established Architecture Governance settings at the repository root without replacing nested checks', async t => {
+    const { server, post } = await setup(t);
+    const root = server.snapshot.root;
+    const id = 'arch-governance';
+    const directory = join(root, '.specify', 'extensions', id);
+    mkdirSync(directory);
+    writeFileSync(join(directory, 'extension.yml'), `extension: {id: ${id}, version: 1.2.3}\nprovides:\n  config:\n    - name: .spec-arch-governance.yml\n`);
+    const registry = join(root, '.specify', 'extensions', '.registry');
+    const installed = JSON.parse(readFileSync(registry, 'utf8'));
+    installed.extensions[id] = { version: '1.2.3', enabled: true };
+    writeFileSync(registry, JSON.stringify(installed));
+    let file = (await post('', { id })).data.files[0];
+    assert.equal(file.canEdit, false);
+    assert.match(file.reason, /installation ceremony/);
+    const path = join(root, '.spec-arch-governance.yml');
+    writeFileSync(path, '# retain the governance decision\nversion: v1\nrole: standalone\nnamespace: APP\nmode: advisory\nresolve: filesystem\nadr_dir: docs/adr\nspecs_dir: specs\ngovernance_adr: APP-ADR-000\nsources: []\nchecks:\n  citations_resolve: true\n  adr_immutability: true\n');
+    file = (await post('', { id })).data.files[0];
+    assert.equal(file.path, '.spec-arch-governance.yml');
+    assert.equal(file.canEdit, true);
+    const review = await post('/preview', { id, file: file.name, revision: file.revision, changes: { mode: 'blocking' } });
+    assert.equal(review.status, 200, JSON.stringify(review.data));
+    assert.equal((await post('/save', { token: review.data.token })).status, 200);
+    const updated = readFileSync(path, 'utf8');
+    assert.match(updated, /mode: "blocking"/);
+    assert.match(updated, /# retain the governance decision/);
+    assert.match(updated, /citations_resolve: true/);
+    assert.match(updated, /adr_immutability: true/);
+    assert.equal(existsSync(join(directory, '.spec-arch-governance.yml')), false);
+});
+
+it('reviews worktree isolation settings without changing other configuration', async t => {
+    const { server, post } = await setup(t);
+    const root = server.snapshot.root;
+    const id = 'worktrees';
+    const directory = join(root, '.specify', 'extensions', id);
+    mkdirSync(directory);
+    writeFileSync(join(directory, 'extension.yml'), `extension: {id: ${id}, version: 1.3.2}\nprovides:\n  config:\n    - name: worktree-config.yml\n      template: worktree-config.yml\n`);
+    const registry = join(root, '.specify', 'extensions', '.registry');
+    const installed = JSON.parse(readFileSync(registry, 'utf8'));
+    installed.extensions[id] = { version: '1.3.2', enabled: true };
+    writeFileSync(registry, JSON.stringify(installed));
+    const path = join(directory, 'worktree-config.yml');
+    writeFileSync(path, '# existing settings\nlayout: nested\nauto_create: true\nsibling_pattern: custom\n');
+    const file = (await post('', { id })).data.files[0];
+    assert.equal(file.canEdit, true);
+    const review = await post('/preview', { id, file: file.name, revision: file.revision, changes: { auto_create: false, layout: 'sibling' } });
+    assert.equal(review.status, 200, JSON.stringify(review.data));
+    assert.equal((await post('/save', { token: review.data.token })).status, 200);
+    const updated = readFileSync(path, 'utf8');
+    assert.match(updated, /auto_create: false/);
+    assert.match(updated, /layout: "sibling"/);
+    assert.match(updated, /sibling_pattern: custom/);
+    assert.match(updated, /# existing settings/);
+});
+
+it('filters integrations and switches a hook only after review', async t => {
+    const { chromium } = await import('playwright-core');
+    const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch()).catch(() => null);
+    if (!browser) return t.skip('no Chromium to drive');
+    t.after(() => browser.close());
+    const { hooks, server } = await setup(t);
+    const page = await browser.newPage({ viewport: { width: 480, height: 800 } });
+    t.after(() => page.close());
+    await page.goto(server.url);
+    await page.locator('#board-tools-toggle').click();
+    await page.locator('#workflow-toggle').click();
+    await page.locator('#workflow-integrations-view').click();
+    await page.getByLabel('Search curated extensions').fill('fix-findings');
+    assert.equal(await page.getByRole('link', { name: 'Fix Findings' }).isVisible(), true);
+    assert.equal(await page.getByRole('link', { name: 'Figma Starter' }).isVisible(), false);
+    await page.getByText('Installed extension hooks', { exact: true }).click();
+    const toggle = page.getByRole('switch', { name: /example-reporter/ });
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+    await toggle.click();
+    const dialog = page.getByRole('dialog', { name: 'Review hook activation' });
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    assert.match(readFileSync(hooks, 'utf8'), /enabled: true/);
+    await toggle.click();
+    await dialog.getByRole('button', { name: 'Save hook' }).click();
+    await page.getByRole('switch', { name: /example-reporter/ }).waitFor();
+    await page.waitForFunction(() => document.querySelector('[role="switch"]')?.getAttribute('aria-checked') === 'false');
+    assert.match(readFileSync(hooks, 'utf8'), /enabled: false/);
 });
 
 it('reviews generated extension settings in the browser and writes only on confirmation', async t => {

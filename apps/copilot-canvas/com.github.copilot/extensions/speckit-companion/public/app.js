@@ -6,6 +6,7 @@ import { createEcosystemView } from '/ecosystem.js';
 import { createRoutinesPage } from '/routines.js';
 import { createDecisionsPage } from '/decisions.js';
 import { createInputQueue } from '/input-requests.js';
+import { createCoordinatorPage } from '/coordinator.js';
 
 const params = new URLSearchParams(location.search);
 const token = params.get('token') ?? '';
@@ -177,6 +178,9 @@ const decisionsPanel = $('decisions-panel');
 const decisionsToggle = $('decisions-toggle');
 const inputPanel = $('input-panel');
 const inputToggle = $('input-toggle');
+const coordinatorPanel = $('coordinator-panel');
+const coordinatorToggle = $('coordinator-toggle');
+const coordinatorLaunchToggle = $('coordinator-launch-toggle');
 const boardTools = $('board-tools');
 const toolsToggle = $('board-tools-toggle');
 const specsReturn = $('specs-return');
@@ -204,18 +208,21 @@ const ecosystem = createEcosystemView({
 const routines = createRoutinesPage({ api, el, root: () => state.snapshot?.root, notify: toast, sendResult: reportSend });
 const decisions = createDecisionsPage({ api, el, panel: decisionsPanel, root: () => state.snapshot?.root, sendResult: reportSend });
 const inputQueue = createInputQueue({ api, el, panel: inputPanel, toggle: inputToggle, root: () => state.snapshot?.root });
+const coordinator = createCoordinatorPage({ api, el, panel: coordinatorPanel, root: () => state.snapshot?.root, sendResult: reportSend,
+    openSpec: id => { showBoardPanel(null); select(id, { pushView: true }); } });
 
 function showBoardPanel(active) {
-    for (const [panel, toggle] of [[els.workflowPanel, els.workflowToggle], [els.businessPlanPanel, els.businessPlanToggle], [els.projectPanel, els.projectToggle], [settingsPanel, settingsToggle], [linkedWorkPanel, linkedWorkToggle], [routinesPanel, routinesToggle], [decisionsPanel, decisionsToggle], [inputPanel, inputToggle]]) {
+    for (const [panel, toggle] of [[els.workflowPanel, els.workflowToggle], [els.businessPlanPanel, els.businessPlanToggle], [els.projectPanel, els.projectToggle], [settingsPanel, settingsToggle], [linkedWorkPanel, linkedWorkToggle], [routinesPanel, routinesToggle], [decisionsPanel, decisionsToggle], [inputPanel, inputToggle], [coordinatorPanel, coordinatorToggle]]) {
         panel.hidden = panel !== active;
         toggle.setAttribute('aria-expanded', String(panel === active));
     }
+    coordinatorLaunchToggle.setAttribute('aria-expanded', String(active === coordinatorPanel));
     els.reportsPanel.hidden = active !== els.reportsPanel;
     for (const button of reportButtons) {
         button.setAttribute('aria-expanded', String(!els.reportsPanel.hidden && button.dataset.reportKind === state.reports.kind));
     }
     els.layout.hidden = Boolean(active);
-    specsReturn.hidden = !active;
+    specsReturn.hidden = false;
 }
 
 function closeBoardTools(restoreFocus = false) {
@@ -253,6 +260,16 @@ bindBoardTool(settingsToggle, settingsPanel, () => settingsPage.open());
 bindBoardTool(linkedWorkToggle, linkedWorkPanel, () => linkedWorkPanel.replaceChildren(ecosystem.linkedWork()));
 bindBoardTool(routinesToggle, routinesPanel, () => routines.open(routinesPanel));
 bindBoardTool(inputToggle, inputPanel, () => inputQueue.open());
+coordinatorToggle.addEventListener('click', () => {
+    closeBoardTools(true);
+    showBoardPanel(coordinatorPanel);
+    coordinator.open('policy');
+});
+coordinatorLaunchToggle.addEventListener('click', () => {
+    closeBoardTools();
+    showBoardPanel(coordinatorPanel);
+    coordinator.open('execution');
+});
 decisionsToggle.addEventListener('click', () => {
     const open = decisionsPanel.hidden;
     closeBoardTools();
@@ -779,7 +796,7 @@ async function run(command, button, options = {}) {
     if (!spec) return;
     button.disabled = true;
     try {
-        const result = await api('/api/run', { spec: spec.id, command, ...options });
+        const result = await api('/api/run', { spec: spec.id, command, sessionTarget: executionSessions.get(state.snapshot.root) ?? 'current', ...options });
         if (result.sent) {
             button.classList.add('sent');
             setTimeout(() => button.classList.remove('sent'), 2400);
@@ -1038,9 +1055,17 @@ function renderRail(steps) {
         el('span', { class: 'sr-only' }, `: ${BADGE_LABELS[steps[step]]}`))));
 }
 
+const executionSessions = new Map();
+
 function renderNext(spec) {
     const next = nextAction(spec);
     const { commandSet, commands } = specCommands();
+    const session = el('select', {
+        class: 'search', 'aria-label': 'Execution session',
+        onchange: event => executionSessions.set(state.snapshot.root, event.currentTarget.value),
+    }, el('option', { value: 'current' }, 'Current session'),
+    el('option', { value: 'new' }, 'New isolated session (reuse active owner)'));
+    session.value = executionSessions.get(state.snapshot.root) ?? 'current';
     const canConverge = ['implemented', 'completed'].includes(spec.status) || (!spec.status && spec.steps.implement === 'completed');
     const primary = next.command
         ? el('button', { class: 'btn btn-primary', type: 'button', onclick: (e) => run(next.command, e.currentTarget) }, next.label)
@@ -1051,6 +1076,12 @@ function renderNext(spec) {
         .filter(([command]) => command !== 'converge' || canConverge)
         .filter(([command]) => command !== next.command && !(command === 'resume' && spec.done))
         .map(([command, label, title]) => el('button', { class: 'btn btn-chip', type: 'button', title, onclick: (e) => command === 'taskstoissues' ? confirmIssues(spec.id) : run(command, e.currentTarget) }, label));
+    if (!spec.done && !spec.workflowError && commands.includes('resume') && !state.detail.customSteps) {
+        more.unshift(el('button', { class: 'btn btn-chip', type: 'button',
+            title: 'Continue this existing spec through its remaining stages without restarting completed work; mandatory gates still apply.',
+            onclick: event => run('resume-auto', event.currentTarget),
+        }, 'Resume in auto mode'));
+    }
     const doc = state.tab?.startsWith('doc:') ? state.tab.slice(4) : null;
     if (!spec.done && !spec.workflowError) {
         for (const action of state.detail.customActions ?? []) {
@@ -1081,7 +1112,7 @@ function renderNext(spec) {
                 onclick: async event => {
                     const button = event.currentTarget;
                     button.disabled = true;
-                    try { await reportSend(await api('/api/custom-step', { spec: spec.id, step: phase.name })); }
+                    try { await reportSend(await api('/api/custom-step', { spec: spec.id, step: phase.name, sessionTarget: executionSessions.get(state.snapshot.root) ?? 'current' })); }
                     catch (error) { toast(`Could not send workflow phase: ${error.message}`); }
                     finally { button.disabled = false; }
                 },
@@ -1161,6 +1192,7 @@ function renderNext(spec) {
         ? null
         : state.snapshot.commandSet === 'companion' ? ' This spec uses the Spec Kit workflow, so it runs the standard commands.' : ' Stock Spec Kit commands: SpecKit Companion is not installed in this workspace.';
     return el('section', { class: 'next', 'aria-label': 'Next step' },
+        el('label', { class: 'next-more' }, 'Phase and auto execution session ', session),
         el('div', { class: 'next-main' },
             el('div', { class: 'next-copy' }, el('p', { class: 'next-title' }, next.title), el('p', { class: 'next-why' }, next.why)),
             primary),
@@ -1261,22 +1293,51 @@ function restoreStates(picked) {
 function renderPanel(detail, tabId) {
     if (tabId === 'activity') return renderActivity(detail);
     if (tabId === 'linked-work') return ecosystem.linkedWork(detail);
-    if (tabId === 'evidence') return ecosystem.evidence(detail);
+    if (tabId === 'evidence') return ecosystem.evidence(detail, null,
+        state.evidenceFocus?.spec === detail.spec.id && state.evidenceFocus.root === state.snapshot.root ? state.evidenceFocus : {});
     if (tabId === 'review') return ecosystem.review(detail);
     if (tabId === 'overview') {
         const dossier = el('div');
         dossier.innerHTML = detail.overviewHtml;
-        return viewerScope(dossier.firstElementChild ?? dossier);
+        return el('div', {}, viewerScope(dossier.firstElementChild ?? dossier), hookArtifactsPanel(detail));
     }
     if (tabId.startsWith('missing:')) {
         const step = tabId.slice(8);
-        return el('div', { class: 'doc-missing' }, `No ${step}.md yet. `, step === 'plan' ? 'Run plan to write it.' : 'Run tasks to write it.');
+        return el('div', {}, hookArtifactsPanel(detail, step, 'before'),
+            el('div', { class: 'doc-missing' }, `No ${step}.md yet. `, step === 'plan' ? 'Run plan to write it.' : 'Run tasks to write it.'),
+            hookArtifactsPanel(detail, step, 'after'));
     }
     const doc = detail.documents.find(d => `doc:${d.type}` === tabId);
     const body = el('div', { id: 'markdown-content', dataset: { doc: doc?.type ?? '' } });
     body.innerHTML = doc?.html ?? '';
     if (doc) mountReviews(body, detail, doc);
-    return viewerScope(body);
+    const step = doc?.type === 'spec' ? 'specify' : doc?.type;
+    return el('div', {}, hookArtifactsPanel(detail, step, 'before'), viewerScope(body), hookArtifactsPanel(detail, step, 'after'));
+}
+
+function hookArtifactsPanel(detail, step, when) {
+    if (detail.hookArtifactsError) return when === 'after' ? null :
+        el('p', { role: 'alert', class: 'ecosystem-panel' }, detail.hookArtifactsError);
+    const hooks = (detail.hookArtifacts ?? []).filter(hook => (!step || hook.step === step) && (!when || hook.when === when));
+    if (!hooks.length) return null;
+    const open = focus => {
+        state.evidenceFocus = { ...focus, spec: detail.spec.id, root: state.snapshot.root };
+        state.tab = 'evidence';
+        state.shown = null;
+        renderDetail();
+    };
+    return el('section', { class: 'ecosystem-panel', 'aria-label': 'Hook artifacts' },
+        el('h3', {}, 'Hook artifacts'),
+        el('p', {}, 'Ordered by configured hook boundary. A present file is not proof that this hook ran or that its output is approved.'),
+        hooks.map(hook => el('section', { class: 'extension-config-file' },
+            el('h4', {}, `${hook.when} ${STEP_LABELS[hook.step] ?? hook.step} · ${hook.label}`),
+            el('p', {}, hook.enabled ? 'Hook enabled' : 'Hook disabled', ` · ${hook.optional ? 'Optional' : 'Required'}`),
+            hook.files.length ? hook.files.map(file => el('button', { class: 'btn btn-chip', type: 'button',
+                onclick: () => open({ path: file.path }),
+            }, `View ${file.path.slice(detail.spec.id.length + 1)}`)) : el('p', {}, 'No output found.'),
+            hook.reason ? el('p', {}, hook.reason) : el('button', { class: 'btn btn-quiet', type: 'button',
+                onclick: () => open({ generator: hook.generator }),
+            }, `${hook.files.length ? 'Update' : 'Create'} ${hook.label.toLowerCase()}…`))));
 }
 
 function reviewForm(detail, doc, draft) {
@@ -1293,7 +1354,7 @@ function reviewForm(detail, doc, draft) {
             const submit = form.querySelector('button[type="submit"]');
             submit.disabled = true;
             try {
-                await api('/api/review', {
+                const result = await api('/api/review', {
                     spec: detail.spec.id, doc: doc.type,
                     action: draft.id ? 'edit' : 'add',
                     id: draft.id, line: draft.line, version: draft.version, comment: input.value,
@@ -1303,7 +1364,8 @@ function reviewForm(detail, doc, draft) {
                     renderDetail();
                 }
                 await loadDetail();
-                toast('Review note saved.');
+                if (result.warning) showToast({ message: result.warning, prompt: result.prompt, pinned: true });
+                else await reportSend(result, 'the saved note’s application request');
             } catch (error) {
                 toast(`Could not save review note: ${error.message}`);
             } finally {
@@ -1618,6 +1680,8 @@ function applySnapshot(snapshot) {
     if (rootChanged && !linkedWorkPanel.hidden) linkedWorkPanel.replaceChildren(ecosystem.linkedWork());
     if (rootChanged && !routinesPanel.hidden) routines.open(routinesPanel);
     if (rootChanged && !decisionsPanel.hidden) decisions.open();
+    if (rootChanged && !coordinatorPanel.hidden) coordinator.open();
+    else if (!coordinatorPanel.hidden && !same) coordinator.updateSpecs(snapshot.specs);
     const boundSessionChanged = previous?.boundSession?.sessionId !== snapshot.boundSession?.sessionId
         || previous?.boundSession?.name !== snapshot.boundSession?.name;
     if (!els.newSpec.hidden && (rootChanged || (extensionIntakeRoute(entryKind) && boundSessionChanged))) refreshNewEntryExtension();
@@ -1666,6 +1730,9 @@ function connect() {
         state.snapshot.deliveryLedger = deliveryLedger;
         renderBoard();
         if (state.detail) renderDetail();
+    });
+    source.addEventListener('coordinator-changed', event => {
+        if (JSON.parse(event.data).root === state.snapshot?.root && !coordinatorPanel.hidden) coordinator.refreshExecution();
     });
     source.addEventListener('work-error', event => toast(JSON.parse(event.data).message));
     source.addEventListener('settings-changed', event => {
@@ -1866,6 +1933,8 @@ let bpGraphTouched = false;
 
 function renderNewEntry() {
     const spec = entryKind === 'spec';
+    $('new-spec-session-row').hidden = !spec;
+    $('new-spec-session').disabled = !spec || entrySending;
     const bpInstalled = entryKind === 'business-plan' && bpBundleInstalled();
     const bpBundle = bpInstalled && state.bpWorkflow !== 'work';
     const work = isWorkKind(entryKind) && !bpBundle;
@@ -2138,7 +2207,7 @@ els.newSpec.addEventListener('submit', async (event) => {
     try {
         const result = work ? await api('/api/work/create', { kind, title, description, outcome, ...(kind === 'epic' ? epicRelations : {}) })
             : kind === 'spec'
-            ? await api('/api/specify', { description: description.trim(), workflow: state.workflow, ...(source ? { source: { kind: source.kind, id: source.id } } : {}) })
+            ? await api('/api/specify', { description: description.trim(), workflow: state.workflow, sessionTarget: $('new-spec-session').value, ...(source ? { source: { kind: source.kind, id: source.id } } : {}) })
             : kind === 'prespec' ? await api('/api/discovery', { idea: description, revision: entryStatus.revision })
                 : kind === 'product-change' ? await api('/api/product-change', { name, description, revision: entryStatus.revision })
                 : await api('/api/report/create', { kind, text: description, extra, slug });
@@ -2184,6 +2253,7 @@ function workflowUrl() {
 const workflowGraphView = $('workflow-graph-view');
 const workflowIntegrationsView = $('workflow-integrations-view');
 const integrationsPanel = $('integrations-panel');
+const workflowHooks = $('workflow-hooks');
 let workflowView = 'pipeline';
 function showWorkflowView(view) {
     workflowView = view;
@@ -2191,9 +2261,13 @@ function showWorkflowView(view) {
     workflowGraphView.setAttribute('aria-pressed', String(pipeline));
     workflowIntegrationsView.setAttribute('aria-pressed', String(!pipeline));
     els.workflowFrame.hidden = !pipeline;
+    workflowHooks.hidden = !pipeline;
     integrationsPanel.hidden = pipeline;
     if (!pipeline) ecosystem.integrations(integrationsPanel);
-    else if (!els.workflowFrame.getAttribute('src')) els.workflowFrame.src = workflowUrl();
+    else {
+        ecosystem.hookSwitches(workflowHooks, () => { els.workflowFrame.src = workflowUrl(); });
+        if (!els.workflowFrame.getAttribute('src')) els.workflowFrame.src = workflowUrl();
+    }
 }
 workflowGraphView.addEventListener('click', () => showWorkflowView('pipeline'));
 workflowIntegrationsView.addEventListener('click', () => showWorkflowView('integrations'));
@@ -2228,6 +2302,9 @@ window.addEventListener('message', (event) => {
 if (params.get('view') === 'business-plan') {
     showBoardPanel(els.businessPlanPanel);
     showBusinessPlanView();
+}
+if (params.get('view') === 'coordinator') {
+    showBoardPanel(coordinatorPanel);
 }
 
 function projectDirty() {

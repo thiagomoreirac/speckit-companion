@@ -60,6 +60,22 @@ describe('Workflow Builder host', () => {
         assert.ok(built.report.commands > 0);
     });
 
+    it('switches installed extension hooks in a Companion project and rejects stale registries', async () => {
+        const file = join(root, '.specify', 'extensions.yml');
+        const original = 'hooks:\n  after_plan:\n    - extension: data-model-diagram\n      command: speckit.data-model-diagram.generate\n      optional: true\n      enabled: true\n# preserve this comment\n';
+        writeFileSync(file, original);
+        const { extensionHookBindings } = await import('../com.github.copilot/extensions/speckit-companion/extension-config.mjs');
+        const review = extensionHookBindings(root);
+        await assert.rejects(host.run(root, { type: 'setStockHook', ...review.bindings[0], enabled: false, revision: 'stale' }), /registry changed/);
+        assert.equal(readFileSync(file, 'utf8'), original);
+        await host.run(root, { type: 'setStockHook', ...review.bindings[0], enabled: false, revision: review.revision });
+        assert.match(readFileSync(file, 'utf8'), /enabled: false/);
+        assert.match(readFileSync(file, 'utf8'), /# preserve this comment/);
+        const updated = extensionHookBindings(root);
+        await host.run(root, { type: 'setStockHook', ...updated.bindings[0], enabled: true, revision: updated.revision });
+        assert.equal(readFileSync(file, 'utf8'), original);
+    });
+
     describe('stock Workflow Builder', () => {
         it('draws a stock project without Companion installed', async () => {
             const root = mkdtempSync(join(tmpdir(), 'canvas-stock-workflow-'));

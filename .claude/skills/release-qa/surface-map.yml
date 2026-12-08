@@ -70,6 +70,10 @@ surfaces:
     paths: ["apps/copilot-canvas/**/input-requests.mjs", "apps/copilot-canvas/**/input-requests.js", "apps/copilot-canvas/tests/input-requests.test.mjs"]
     checks: [canvas-tests, canvas-workspaces]
 
+  - name: Copilot canvas coordinator
+    paths: ["apps/copilot-canvas/**/coordinator.mjs", "apps/copilot-canvas/**/coordinator.js", "apps/copilot-canvas/tests/coordinator.test.mjs"]
+    checks: [canvas-tests, canvas-workspaces, canvas-cloud-decisions]
+
   - name: Claude Code mod
     paths: ["apps/claude-mod/**", ".claude-plugin/**", "apps/copilot-canvas/com.github.copilot/extensions/speckit-companion/spec-rules.mjs"]
     checks: [mod-tests, mod-terminal]

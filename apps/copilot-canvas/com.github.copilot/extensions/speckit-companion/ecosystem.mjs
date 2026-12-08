@@ -4,7 +4,8 @@ import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { digest, projectPath } from './vendor/work-evidence.mjs';
+import { digest, evidenceInventory, projectPath } from './vendor/work-evidence.mjs';
+import { parseDocument } from './vendor/extension-config-yaml.mjs';
 
 const exec = promisify(execFile);
 export const SDK_VERSION = '1.4.3';
@@ -48,13 +49,19 @@ for kind, (error, load) in loaders.items():
 print(json.dumps(result))
 `;
 const CATALOG = [
-    ['companion', 'Companion', '0.27.0', 'alfredoperez/speckit-companion', 'Workflow', 'adds the Companion commands and lifecycle hooks'],
+    ['companion', 'Companion', '0.30.0', 'alfredoperez/speckit-companion', 'Workflow', 'adds the Companion commands and lifecycle hooks'],
+    ['deja-vu', 'deja-vu session recall', '0.25.4', 'vshulcz/deja-vu', 'Context', 'offers read-only session recall before implementation; requires the separate deja CLI'],
+    ['arch-governance', 'Architecture Governance', '1.2.3', 'ashbrener/spec-kit-arch-governance', 'Governance', 'validates architecture citations and gates implementation; advisory by default'],
     ['prespec', 'Pre-Spec Cards', '0.4.0', 'bendlikeabamboo/pre-spec', 'Intake', 'explores alternative approaches after you confirm the goal, motivation, and slug'],
     ['okr', 'OKR Bets', '0.2.1', 'juanl/spec-kit-okr', 'Product', 'records hypotheses and post-launch measurements'],
     ['pdac', 'Product Definition as Code', '0.2.1', 'juangcarmona/productshape', 'Governance', 'reads accepted product context and can repair citations in spec documents; needs prodshape'],
     ['pdac-product', 'PDaC Product', '0.1.0', 'juangcarmona/productshape', 'Governance', 'changes the accepted model only with separate authorization; needs prodshape'],
     ['charter', 'Charter', '0.6.1', 'Fyloss/spec-kit-charter', 'Governance', 'composes the project constitution'],
-    ['figma', 'Spec Kit Figma', '3.1.1', 'Fyloss/spec-kit-figma', 'reads Figma snapshots via REST; MCP adds optional design context'],
+    ['figma', 'Spec Kit Figma', '3.1.1', 'Fyloss/spec-kit-figma', 'Design', 'reads Figma snapshots via REST; MCP adds optional design context'],
+    ['figma-starter', 'Figma Starter', '1.1.0', 'OmneWave/spec-kit-figma-starter', 'Design', 'generates screen specifications and API bindings from Figma and OpenAPI'],
+    ['fix-findings', 'Fix Findings', '1.0.0', 'Quratulain-bilal/spec-kit-fix-findings', 'Quality', 'iterates over analysis findings and implementation fixes'],
+    ['diagram', 'Spec Diagram', '1.0.0', 'Quratulain-bilal/spec-kit-diagram-', 'Design', 'visualizes workflow progress and task dependencies in Mermaid'],
+    ['worktrees', 'Worktrees', '1.3.2', 'dango85/spec-kit-worktree-parallel', 'Workflow', 'creates isolated Git worktrees after Specify'],
     ['wireframe', 'Wireframe', '0.1.1', 'TortoiseWolfe/spec-kit-extension-wireframe', 'Design', 'generates SVG; design sign-off can edit spec.md'],
     ['data-model-diagram', 'Data Model Diagram', '0.2.2', 'benizzio/spec-kit-data-model-diagram', 'Design', 'generates a Mermaid ER diagram from the proposed data model on request'],
     ['preview', 'Spec Kit Preview', '1.3.0', 'bigsmartben/spec-kit-preview', 'Design', 'generates an HTML wireflow from spec.md and uc.md'],
@@ -64,6 +71,12 @@ const CATALOG = [
     ['ghp', 'GHP human-gated lifecycle', '0.1.2', 'praveenlavu/spec-kit-ghp', 'Delivery', 'owns issue-to-Done; do not enable alongside Projects Sync'],
 ];
 const REGISTRATION = new Map([
+    ['figma-starter', { skills: 2, hooks: ['Before Specify'], verified: false }],
+    ['fix-findings', { skills: 1, hooks: ['After Implement'], verified: false }],
+    ['diagram', { skills: 3, hooks: ['After Tasks'], verified: false }],
+    ['worktrees', { skills: 3, hooks: ['After Specify'], verified: false }],
+    ['deja-vu', { skills: 1, hooks: ['Before Implement'], verified: false }],
+    ['arch-governance', { skills: 6, hooks: ['After Specify', 'After Plan', 'Before Implement'], verified: false }],
     ['prespec', { skills: 2, hooks: [] }],
     ['okr', { skills: 7, hooks: ['Before Specify', 'After Specify', 'After Plan'] }],
     ['pdac', { skills: 2, hooks: ['After Specify', 'After Plan', 'After Tasks'] }],
@@ -75,7 +88,7 @@ const REGISTRATION = new Map([
     ['project', { skills: 2, hooks: ['After Specify', 'After Plan', 'After Analyze', 'After Tasks', 'Before Implement', 'After Implement'] }],
     ['ghp', { skills: 13, hooks: ['After Tasks', 'After Implement'] }],
 ]);
-const COMPANION_ASSET = 'https://github.com/alfredoperez/speckit-companion/releases/download/speckit-ext-v0.27.0/companion-0.27.0.zip';
+const COMPANION_ASSET = 'https://github.com/alfredoperez/speckit-companion/releases/download/speckit-ext-v0.30.0/companion-0.30.0.zip';
 const FIGMA_ASSET = 'https://github.com/Fyloss/spec-kit-figma/archive/07c1f331104702874267e1f3e96b7c9a3d615f72.zip';
 const DATA_MODEL_ASSET = 'https://github.com/benizzio/spec-kit-data-model-diagram/archive/32af26ed0242a0749cb89b11cc33f3c332e515ea.zip';
 const PREVIEW_ASSET = 'https://codeload.github.com/bigsmartben/spec-kit-preview/zip/eb442c07d703d0f8b01c5cfec222a77b8a7ff1ea';
@@ -85,8 +98,33 @@ const OKR_PRESET = { id: 'okr-bet', name: 'OKR Bet preset', version: '0.2.1',
     source: `${OKR_RELEASE}/spec-kit-okr-bet-preset-0.2.1.zip`,
     sha256: '90c6e1e58956696a6b5fd13082ddcf45ab669c3c742e203f81882ef6a8498cc8' };
 const EXTENSIONS = new Map([
-    ['companion', { version: '0.27.0', skill: 'speckit-companion-specify', source: COMPANION_ASSET,
-        sha256: 'e8e2a62a55e030ec261ee5e3d475effb1b869a4f7abba5b4cd7e155f2133615b' }],
+    ['figma-starter', { version: '1.1.0', skill: 'speckit-figma-starter-import', additionalSkills: ['speckit-figma-starter-import-api'],
+        source: 'https://codeload.github.com/OmneWave/spec-kit-figma-starter/zip/607be362202e0f55f7d9c480f46d67151fd35006',
+        sha256: '61e39fe060e51f67ce22d661720906d2587cd3a0a119ca66ec1b38657d3ebc2e',
+        setupNote: 'Adds an optional before-Specify import hook. Running imports may contact Figma or an API and create specifications; installation does not perform an import or configure credentials.' }],
+    ['fix-findings', { version: '1.0.0', skill: 'speckit-fix-findings-run',
+        source: 'https://codeload.github.com/Quratulain-bilal/spec-kit-fix-findings/zip/58eefc5db75fb4fa3d3ca03ec5026c1bb2c3120e',
+        sha256: 'd46b2d4dc60b7e195426818119569ad25ec3f2714d21d8194e223cfc593c3ab2',
+        setupNote: 'Adds an optional after-Implement hook. Running it can modify implementation code; installation does not run the analysis loop.' }],
+    ['diagram', { version: '1.0.0', skill: 'speckit-diagram-workflow', additionalSkills: ['speckit-diagram-status', 'speckit-diagram-dependencies'],
+        source: 'https://codeload.github.com/Quratulain-bilal/spec-kit-diagram-/zip/e55aeb9d2ef7f80eae356a9d6f2da20faa77ea3d',
+        sha256: 'ce9479ac724ef8569a94dd601993a5332f1b81a18f31d0791896567d83feb03a',
+        setupNote: 'Adds an optional after-Tasks diagram hook. Installation does not run it or generate a diagram.' }],
+    ['worktrees', { version: '1.3.2', skill: 'speckit-worktrees-create', additionalSkills: ['speckit-worktrees-list', 'speckit-worktrees-clean'],
+        source: 'https://codeload.github.com/dango85/spec-kit-worktree-parallel/zip/156cfc7e589248a4dd1ce59c5667470d7b894ed6',
+        sha256: '99a2c4c54748bb49ffef342b7b9cabaa2ce5df8c26b3e73674a47c7004f1f437',
+        setupNote: 'Registers a required after-Specify worktree hook and a post-install Bash script that may edit .gitignore. Avoid double isolation with Copilot worktrees; installation does not create a worktree.' }],
+    ['companion', { version: '0.30.0', skill: 'speckit-companion-specify', source: COMPANION_ASSET,
+        sha256: 'a67eecaefa590a11041aa232329831861c71034c697ebf472f0e38288ee0816f' }],
+    ['deja-vu', { version: '0.25.4', skill: 'speckit-deja-vu-recall',
+        source: 'https://github.com/vshulcz/deja-vu/releases/download/v0.25.4/deja-spec-kit.zip',
+        sha256: '3e62e9637decc6dfe7053b0ce970816f7de640223889ad5c84dd14bf8c6c0f8d',
+        setupNote: 'Requires deja CLI >=0.22.0 separately. The before-Implement recall hook is optional. Installation does not install deja, index private conversations, or search session history. Review access in the owning chat before recall.' }],
+    ['arch-governance', { version: '1.2.3', skill: 'speckit-arch-governance-validate',
+        additionalSkills: ['install', 'gate', 'sync', 'repin', 'issues'].map(command => `speckit-arch-governance-${command}`),
+        source: 'https://codeload.github.com/ashbrener/spec-kit-arch-governance/zip/5ac80346a3aa31595f03e7fe192fd44bb61ec518',
+        sha256: 'a861c70d5044b02ab5c1864e4565b1f1cc0244b3bb7ed044a364f56a8c229d59',
+        setupNote: 'Registers required after-Specify, after-Plan and before-Implement hooks. Run the install ceremony separately to choose topology and configure governance. Advisory is the default; blocking is a reviewed policy change. Installation does not run validation, edit templates, refresh pins or enable GitHub issue emission.' }],
     ['bug', { version: '1.0.2', skill: 'speckit-bug-assess' }],
     ['assess', { version: '1.0.2', skill: 'speckit-assess-intake' }],
     ['github', { version: '1.0.6', skill: 'speckit-github-taskstoissues' }],
@@ -143,6 +181,8 @@ const EVIDENCE_GENERATORS = new Map([
         fidelity: ['low', 'mid', 'high'], resource: '.specify/extensions/preview/templates/preview/wireflow.html' }],
     ['data-model-diagram', { label: 'Data model diagram', inputs: ['data-model.md'], output: 'data-model-diagram.mmd',
         resource: '.specify/scripts/bash/check-prerequisites.sh' }],
+    ['wireframe', { label: 'SVG wireframes', inputs: ['spec.md'], output: 'wireframes', directory: true,
+        fidelity: ['light', 'dark', 'both'], resource: '.specify/extensions/wireframe/commands/generate.md' }],
 ]);
 // Verify the exact bytes handed to Spec Kit's archive validator.
 const INSTALL_PINNED_PACKAGE = `
@@ -255,6 +295,20 @@ function readMetadata(root, name) {
 
 const okrPresetAction = `preset:${OKR_PRESET.id}`;
 
+function newerRelease(available, installed) {
+    const parse = value => {
+        const parts = typeof value === 'string' && /^v?(\d+)\.(\d+)\.(\d+)$/.exec(value);
+        return parts ? parts.slice(1).map(Number) : null;
+    };
+    const next = parse(available);
+    const current = parse(installed);
+    if (!next || !current || [...next, ...current].some(value => !Number.isSafeInteger(value))) return false;
+    for (let i = 0; i < next.length; i++) {
+        if (next[i] !== current[i]) return next[i] > current[i];
+    }
+    return false;
+}
+
 function okrPresetProblem(root, packages) {
     const extension = packages.find(group => group.kind === 'extension').installed.find(item => item.id === 'okr');
     if (!extension?.enabled || extension.version !== EXTENSIONS.get('okr').version) {
@@ -279,16 +333,17 @@ function deliverySetupProblem(id, packages) {
     return other ? `Disable ${other.id} in Spec Kit before installing a second GitHub delivery owner.` : null;
 }
 
-function manifestCatalog(root, installed, packages) {
+function manifestCatalog(root, installed, packages, discovered) {
     return CATALOG.map(([id, name, version, repo, area, effect]) => {
         const registration = REGISTRATION.get(id);
         const pkg = Object.hasOwn(installed, id) ? installed[id] : null;
-        const present = Boolean(pkg || projectPath(root, `.specify/extensions/${id}`, 'directory'));
+        const present = Boolean(pkg || discovered.has(id) || projectPath(root, `.specify/extensions/${id}`, 'directory'));
         const status = id === 'figma' ? 'Copilot registration verified; Figma authorization and hook output not verified'
             : id === 'data-model-diagram' ? 'Diagram output verified with Bash prerequisites; stock Plan offered the hook without running it. Accepting the hook in Plan has not been verified.'
             : id === 'preview' ? 'Low-fidelity output verified in stock and Companion projects; Evidence can show a static preview and the HTML source'
             : id === 'illustrate' ? 'Copilot CLI lists all four skills. No Spec Kit lifecycle hooks. Generation from the board is not offered.'
             : id === 'charter' ? 'Copilot CLI discovery and local Bash registry validation verified; constitution composition requires separate review in chat'
+            : registration?.verified === false ? 'Manifest and archive reviewed; Copilot registration and runtime behavior not yet verified'
             : registration ? `${registration.skills} Copilot skills registered on Spec Kit ${SDK_VERSION}; workflow behavior not verified`
             : 'Not verified with Companion';
         const presetSetup = id === 'okr' && !okrPresetProblem(root, packages)
@@ -297,6 +352,7 @@ function manifestCatalog(root, installed, packages) {
         return {
             id, name, version, source: `https://github.com/${repo}`, area, effect,
             installed: present,
+            updateAvailable: Boolean(pkg && EXTENSIONS.get(id)?.source && newerRelease(version, pkg.version)),
             setupAvailable: !present && !setupBlocked && EXTENSIONS.has(id) && (id !== 'data-model-diagram' || hasBashPrerequisites(root)),
             ...(setupBlocked ? { setupBlocked } : {}),
             ...(presetSetup ? { presetSetup } : {}),
@@ -331,6 +387,33 @@ function assertFreshCopilotSetup(root) {
 export function integrationSnapshot(root) {
     const registry = readJson(root, '.specify/extensions/.registry');
     const registered = registry?.extensions ?? {};
+    const discovered = new Map();
+    const remember = (id, source) => {
+        if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,79}$/.test(id) || Object.hasOwn(registered, id)) return;
+        const sources = discovered.get(id) ?? [];
+        if (!sources.includes(source)) sources.push(source);
+        discovered.set(id, sources);
+    };
+    const extensionDirectory = projectPath(root, '.specify/extensions', 'directory');
+    if (extensionDirectory) for (const id of readdirSync(extensionDirectory)) {
+        if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(id)) continue;
+        if (projectPath(root, `.specify/extensions/${id}`, 'directory') && projectPath(root, `.specify/extensions/${id}/extension.yml`)) {
+            remember(id, 'package folder');
+        }
+    }
+    let discoveryWarning = null;
+    const configured = readMetadata(root, '.specify/extensions.yml');
+    if (configured) {
+        try {
+            const doc = parseDocument(configured.toString('utf8'), { uniqueKeys: true, stringKeys: true });
+            if (doc.errors.length || doc.warnings.length) throw new Error('Unsupported extension configuration.');
+            const installed = doc.toJS({ maxAliasCount: 0 })?.installed;
+            if (installed != null && !Array.isArray(installed)) throw new Error('Unsupported installed package list.');
+            for (const id of installed ?? []) remember(id, 'project configuration');
+        } catch {
+            discoveryWarning = 'Could not read the installed list in .specify/extensions.yml. Check the file before managing unregistered packages.';
+        }
+    }
     const providers = readJson(root, '.specify/integration.json');
     const bundles = readJson(root, '.specify/bundle-records.json')?.bundles ?? [];
     const packages = [
@@ -346,7 +429,8 @@ export function integrationSnapshot(root) {
     return { cli: Boolean(localCli(root)), baseline: SDK_VERSION, provider: providers?.default_integration ?? providers?.integration ?? null,
         canInitialize: !lstatSync(join(root, '.specify'), { throwIfNoEntry: false }),
         offersBashInit: process.platform === 'win32', hasBashPrerequisites: hasBashPrerequisites(root),
-        catalog: manifestCatalog(root, registered, packages), firstParty: FIRST_PARTY, packages };
+        catalog: manifestCatalog(root, registered, packages, discovered), firstParty: FIRST_PARTY, packages,
+        discovered: [...discovered].map(([id, sources]) => ({ id, sources })), discoveryWarning };
 }
 
 export function deliveryConfiguration(root) {
@@ -398,7 +482,7 @@ export function evidenceGenerators(root, spec) {
     const providers = readJson(root, '.specify/integration.json');
     if ((providers?.default_integration ?? providers?.integration) !== 'copilot') return [];
     const registered = readJson(root, '.specify/extensions/.registry')?.extensions ?? {};
-    return Array.from(EVIDENCE_GENERATORS, ([id, { label, inputs, fidelity, resource }]) => {
+    return Array.from(EVIDENCE_GENERATORS, ([id, { label, inputs, fidelity, resource, output, directory }]) => {
         const installed = Object.hasOwn(registered, id) ? registered[id] : null;
         if (!installed) return null;
         const { version, skill } = EXTENSIONS.get(id);
@@ -407,10 +491,24 @@ export function evidenceGenerators(root, spec) {
             : installed.version !== version ? `This action requires the reviewed extension version ${version}.`
             : !Array.isArray(installed.registered_skills) || !installed.registered_skills.includes(skill) ||
                 !projectPath(root, `.github/skills/${skill}/SKILL.md`) ? 'The registered Copilot skill is missing. Check the installation.'
-            : !projectPath(root, resource) ? (id === 'preview' ? 'The Preview template is missing.' : 'The Spec Kit Bash prerequisites script is missing.')
+            : !projectPath(root, resource) ? `The generator prerequisite is missing: ${resource}.`
             : missing.length ? `Add ${missing.join(' and ')} to this spec first.` : null;
-        return { id, label, fidelity, reason };
+        return { id, label, fidelity, reason, output: `${spec}/${output}`, directory: directory === true,
+            ...(directory ? { outputRevision: digest(JSON.stringify(outputFiles(root, spec, output))) } : {}) };
     }).filter(Boolean);
+}
+
+function outputFiles(root, spec, output) {
+    const path = `${spec}/${output}`;
+    const existing = lstatSync(join(root, path), { throwIfNoEntry: false });
+    if (existing && !projectPath(root, path, 'directory')) throw new Error('The output folder must be a regular directory inside the spec.');
+    const files = evidenceInventory(root, spec).filter(file => file.path.startsWith(`${path}/`));
+    if (files.length > 200) throw new Error('Too many existing generator outputs to review safely.');
+    return files.map(file => {
+        const bytes = readMetadata(root, file.path);
+        if (!bytes) throw new Error('A generator output changed during review.');
+        return [file.path, digest(bytes)];
+    }).sort(([a], [b]) => a.localeCompare(b));
 }
 
 export function evidenceGenerationRequest(root, spec, id, fidelity) {
@@ -419,11 +517,31 @@ export function evidenceGenerationRequest(root, spec, id, fidelity) {
     if (!definition || !available) throw new Error('This generator is not available for the selected spec.');
     if (available.reason) throw new Error(available.reason);
     if (definition.fidelity ? !definition.fidelity.includes(fidelity) : fidelity !== undefined) {
-        throw new Error('Choose a supported fidelity for Preview. Data Model Diagram does not use fidelity.');
+        throw new Error(id === 'wireframe' ? 'Choose a supported wireframe theme: light, dark, or both.'
+            : 'Choose a supported fidelity for Preview. Data Model Diagram does not use fidelity.');
     }
     const { skill, version } = EXTENSIONS.get(id);
     const skillPath = `.github/skills/${skill}/SKILL.md`;
     const output = `${spec}/${definition.output}`;
+    if (definition.directory) {
+        const inputs = definition.inputs.map(name => `${spec}/${name}`);
+        const files = outputFiles(root, spec, definition.output);
+        const revisions = [skillPath, definition.resource, ...inputs].map(path => {
+            const bytes = readMetadata(root, path);
+            if (!bytes) throw new Error('A generator input changed during review.');
+            return [path, digest(bytes)];
+        });
+        const revision = digest(JSON.stringify({ root, id, version, fidelity, files, revisions }));
+        return { label: available.label, inputs, output, directory: true, overwrite: files.length > 0,
+            outputRevision: digest(JSON.stringify(files)), fidelity, revision, skillPath,
+            prompt: [
+                `Use the installed skill ${skill} at ${JSON.stringify(skillPath)} for exactly ${JSON.stringify(spec)} with --theme ${fidelity}.`,
+                `Read ${JSON.stringify(definition.resource)} and verify the exact feature path; never select the first spec or inherited feature.`,
+                `Verify these reviewed input digests: ${JSON.stringify(Object.fromEntries(revisions))}. Existing output digests: ${JSON.stringify(Object.fromEntries(files))}. Stop if they changed.`,
+                `Create or update SVGs only under ${JSON.stringify(output)}. Follow the skill's mandatory preflight and obtain approval for exact screens and output paths before writing. Verify destinations are absent or regular files inside the spec; never follow linked paths.`,
+                'Do not sign off designs, edit spec.md, take implementation screenshots, start a viewer, install tools, run phases, commit, or publish. Preserve unrelated outputs. Report actual output paths; delivery is not generation evidence.',
+            ].join('\n') };
+    }
     const parent = output.slice(0, output.lastIndexOf('/'));
     const parentExists = lstatSync(join(root, parent), { throwIfNoEntry: false });
     if (parentExists && !projectPath(root, parent, 'directory')) throw new Error('The output folder must be inside the selected spec and cannot be a link.');
@@ -470,7 +588,8 @@ async function run(file, args, root, timeout = 30000) {
 
 export function createEcosystem({ execute = run, send }) {
     const previews = new Map();
-    const fingerprint = ({ cli, provider, canInitialize, packages }) => digest(JSON.stringify({ cli, provider, canInitialize, packages }));
+    const fingerprint = ({ cli, provider, canInitialize, packages, discovered, discoveryWarning }) =>
+        digest(JSON.stringify({ cli, provider, canInitialize, packages, discovered, discoveryWarning }));
     const registered = (snapshot, kind, id) => snapshot.packages.find(group => group.kind === kind).installed.find(pkg => pkg.id === id);
     async function inspectionCli(root, subject) {
         const cli = localCli(root);
@@ -545,7 +664,20 @@ export function createEcosystem({ execute = run, send }) {
         const snapshot = integrationSnapshot(root);
         const firstParty = FIRST_PARTY.find(pkg => pkg.id === id);
         let changes;
-        if (id === 'cli') {
+        if (typeof id === 'string' && id.startsWith('remove:')) {
+            const extension = id.slice(7);
+            if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(extension) ||
+                !registered(snapshot, 'extension', extension)) throw new Error('Choose an installed extension in the owning repository.');
+            changes = snapshot.cli && snapshot.provider === 'copilot'
+                ? `Remove ${extension} using the repository-local Spec Kit CLI. Unregister its commands, skills and hooks; preserve its config files with --keep-config. No specification or implementation is run. Preserved files may require review before reinstalling this extension.`
+                : `Ask Copilot to remove only ${extension} in this repository using an available verified Spec Kit CLI, preserving its configuration. This sends a request; it does not confirm removal.`;
+        } else if (typeof id === 'string' && id.startsWith('update:')) {
+            const extension = id.slice(7);
+            const expected = EXTENSIONS.get(extension);
+            const installed = registered(snapshot, 'extension', extension);
+            if (!expected?.source || !installed || !newerRelease(expected.version, installed.version)) throw new Error('Choose an installed extension with a newer reviewed update source.');
+            changes = `Request an update of ${extension} from ${installed.version} to exactly ${expected.version} using ${expected.source} and SHA-256 ${expected.sha256}. Copilot must verify a compatible CLI, preserve configuration and hook choices, review registration changes, and use the upstream transactional updater. This sends a request to chat; it does not update the extension or confirm success.`;
+        } else if (id === 'cli') {
             if (snapshot.cli) throw new Error('A repository-local CLI already exists; it will not be overwritten.');
             changes = `Create .venv and install upstream Spec Kit ${SDK_VERSION} into it. No global installation. The resolver requires native wheels for dependencies.`;
         } else if (id === 'init' || id === 'init:bash') {
@@ -555,8 +687,10 @@ export function createEcosystem({ execute = run, send }) {
             if (id === 'init:bash') changes += '\n\nChoose this for extensions that require Bash, such as Data Model Diagram. This does not install Bash or grant Copilot shell permissions.';
         } else if (EXTENSIONS.has(id)) {
             if (!snapshot.cli || snapshot.provider !== 'copilot') throw new Error('Project setup needs Spec Kit in .venv and Copilot configured as the active integration.');
+            if (snapshot.discoveryWarning) throw new Error('Resolve the extension configuration warning before installing packages.');
             if (id === 'data-model-diagram' && !snapshot.hasBashPrerequisites) throw new Error('Data Model Diagram requires Spec Kit’s Bash scripts and a Bash-capable session.');
-            if (snapshot.packages[0].installed.some(pkg => pkg.id === id) || projectPath(root, `.specify/extensions/${id}`, 'directory')) {
+            if (snapshot.packages[0].installed.some(pkg => pkg.id === id) || snapshot.discovered.some(pkg => pkg.id === id) ||
+                projectPath(root, `.specify/extensions/${id}`, 'directory')) {
                 throw new Error('An existing extension will not be overwritten.');
             }
             const problem = deliverySetupProblem(id, snapshot.packages);
@@ -611,6 +745,21 @@ export function createEcosystem({ execute = run, send }) {
             if (!isolated) throw new Error('The project virtual environment could not be verified.');
             await execute(isolated, ['-I', '-m', 'pip', '--disable-pip-version-check', 'install', '--only-binary=:all:', PIN], root, 240000);
         }
+        const snapshot = integrationSnapshot(root);
+        if (approved.id.startsWith('remove:') && (!snapshot.cli || snapshot.provider !== 'copilot')) {
+            const id = approved.id.slice(7);
+            const result = await send(`Remove only the installed Spec Kit extension ${JSON.stringify(id)} from ${JSON.stringify(root)}. Confirm the exact repository and installed extension first. Identify a working Spec Kit CLI and verify its version and supported removal flags. Use its extension removal command with configuration preserved; do not delete or overwrite unrelated files, run phases or hooks, install tools, commit, or publish. Verify the command exit code and that both the CLI inventory and project registry no longer list this extension. If the CLI is unavailable, the command fails, or the result is uncertain, stop and report the exact blocker without claiming removal or retrying a possible durable write.`);
+            if (!result.sent) throw new Error('Copilot did not accept the removal request. The installation has not been verified changed.');
+            return { outcome: `Removal request for ${id} sent. Refresh after Copilot verifies the outcome.` };
+        }
+        if (approved.id.startsWith('update:')) {
+            const id = approved.id.slice(7);
+            const expected = EXTENSIONS.get(id);
+            const result = await send(`Update only ${JSON.stringify(id)} in ${JSON.stringify(root)} to exactly ${expected.version}.
+Use the reviewed archive ${expected.source}; verify its SHA-256 is ${expected.sha256} before using it. Identify a working Spec Kit CLI and verify its version and update capabilities without installing tools. Inspect the existing installation, local modifications, config and hook choices first. Preserve unique work and recovery references; use the upstream transactional extension updater, not remove-then-install or a forced overwrite. If its resolved source/version differs from this reviewed archive, stop and report rather than installing another release. Review changed registrations and mandatory hooks before applying them. Verify the final installed version and registered skills. Do not run phases, hooks, recall/index conversations, publish, commit, or merge. Report the actual outcome; a sent request is not an installed update.`);
+            if (!result.sent) throw new Error('Copilot did not accept the update request. The installation has not been verified changed.');
+            return { outcome: `Update request for ${id} ${expected.version} sent. Refresh after Copilot verifies the installed version.` };
+        }
         const cli = localCli(root);
         if (!cli) throw new Error('No Spec Kit executable was found in .venv.');
         const version = JSON.parse(await execute(cli, ['version', '--json'], root));
@@ -625,9 +774,21 @@ export function createEcosystem({ execute = run, send }) {
             if (bash && !hasBashPrerequisites(root)) throw new Error('Initialization did not verify the expected Bash scripts. Check the project before retrying.');
             return { outcome: `Copilot integration configured${bash ? ' with Bash scripts' : ''}. A new session may be needed to discover its commands.` };
         }
-        const snapshot = integrationSnapshot(root);
-        if (fingerprint(snapshot) !== approved.version) throw new Error('The project setup changed. Review the changes again.');
+        if (fingerprint(integrationSnapshot(root)) !== approved.version) throw new Error('The project setup changed. Review the changes again.');
         if (snapshot.provider !== 'copilot') throw new Error('This repository is no longer configured for Copilot.');
+        if (approved.id.startsWith('remove:')) {
+            const id = approved.id.slice(7);
+            try {
+                await execute(cli, ['extension', 'remove', id, '--keep-config', '--force'], root, 120000);
+                const entries = JSON.parse(await execute(cli, ['extension', 'list', '--json'], root));
+                if (!Array.isArray(entries) || entries.some(item => item.id === id) || registered(integrationSnapshot(root), 'extension', id)) {
+                    throw new Error('The CLI inventory and registry did not both confirm removal.');
+                }
+            } catch (error) {
+                throw new Error(`Removal outcome is uncertain: ${error.message}. Inspect the installed inventory and registry before retrying.`, { cause: error });
+            }
+            return { outcome: `Removed ${id}. Configuration files were preserved; no workflow was run.` };
+        }
         if (approved.id === 'data-model-diagram' && !snapshot.hasBashPrerequisites) throw new Error('The required Spec Kit Bash scripts are missing. No changes were made.');
         if (approved.id === okrPresetAction) {
             const problem = okrPresetProblem(root, snapshot.packages);

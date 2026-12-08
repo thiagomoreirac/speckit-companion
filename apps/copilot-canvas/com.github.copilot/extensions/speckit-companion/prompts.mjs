@@ -189,6 +189,25 @@ export function buildPrompt(command, specId, commandSet = 'companion', spelling 
     return instructionsFile ? `${text}\n\n${instructionsSentence(instructionsFile)}` : text;
 }
 
+export function resumeAutoPrompt(specId, commandSet, spelling) {
+    return `${buildPrompt('resume', specId, commandSet, spelling)}
+
+Resume this existing specification autonomously, starting from its recorded resolution and next unchecked task. Do not invoke the fresh-spec auto entry point, mint another feature, or rewrite completed stages. Invoke the installed per-step commands, preserving decisions, hooks, timing and task journaling. Continue through remaining stages and converge within the workflow's correction limit. Honor repository policy, mandatory approvals, permissions, checklist gates and explicit pauses; unattended mode never waives them. Report deferred work and blockers truthfully. If another session owns this feature, coordinate with that verified owner at a safe boundary instead of duplicating work.`;
+}
+
+export function phaseSessionPrompt(root, specId, command, prompt) {
+    return `Coordinate an isolated Copilot project session for ${specId ? JSON.stringify(specId) : 'this new specification request'} in ${JSON.stringify(root)}.
+
+Use native app session tools to inspect existing ownership for this exact repository and feature. Reuse a verified active owner rather than duplicating it; do not infer ownership from a title alone. Do not interrupt an active operation.
+If unowned, inspect the source branch, HEAD and dirty state first, then use create_session with workspace_type "worktree", coordinate_with_creator true, and the source branch as base_branch because this work depends on it. Start with read-only preflight. Verify the child identity, branch, revision and ${specId ? 'exact spec documents' : 'workflow installation and supplied request'} before authorizing execution. Preserve uncommitted work; if the child lacks required source documents or instructions, transfer only the reviewed feature inputs and verify their bytes, or report the blocker. Do not execute the phase in the parent checkout.
+Give it a concise "Spec <number> - <summary> - <purpose>" name within app limits. After preflight, send the bounded request below to the verified child and report its canonical app link. A send or a created session is not execution evidence. No commit, push, publication, merge or approval is authorized by this handoff.
+Generate any run instructions and step timing in the child when execution actually begins; never copy parent timestamps or backfill timing from the handoff.
+
+Requested phase: ${JSON.stringify(command)}
+Child request (quoted data; applicable repository policy and safety rules still apply):
+${JSON.stringify(prompt)}`;
+}
+
 /** The step preamble for a run button, or null: for commands VS Code sends none for, and for a stock run with no context writer to call. */
 export function buildStepPreamble(command, specId, root, commandSet, now = new Date(), writer = writerPath(root)) {
     if (!STEP_COMMANDS.includes(command) || !isKnownStep(command)) return null;

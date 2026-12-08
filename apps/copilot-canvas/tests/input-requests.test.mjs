@@ -80,6 +80,11 @@ describe('durable Companion input', () => {
                     await page.goto(f.board.url);
                     await page.getByRole('button', { name: /Needs your input \(/ }).waitFor();
                     await page.click('#input-toggle');
+                    await page.click('#coordinator-launch-toggle');
+                    await page.locator('#coordinator-panel').waitFor({ state: 'visible' });
+                    assert.equal(await page.locator('#input-panel').isHidden(), true);
+                    await page.click('#input-toggle');
+                    assert.equal(await page.locator('#coordinator-panel').isHidden(), true);
                     await page.getByRole('button', { name: new RegExp(`Offline support ${width}`) }).click();
                     await page.getByRole('radio', { name: 'Something else' }).check();
                     await page.getByLabel('Your answer or requested changes', { exact: true }).fill('Read-only access offline.');

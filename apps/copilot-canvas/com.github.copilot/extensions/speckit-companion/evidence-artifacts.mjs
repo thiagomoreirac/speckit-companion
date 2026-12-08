@@ -7,6 +7,7 @@ const NATIVE_OUTPUT = 'data-model-diagram.svg';
 
 export function evidenceRole(file) {
     const name = file.path.split('/').at(-1).toLowerCase();
+    if (/\/wireframes\/.+\.svg$/i.test(file.path)) return 'design';
     if (file.kind === 'diagram' || name === NATIVE_OUTPUT) return 'diagrams';
     if (file.kind === 'prototype' || file.kind === 'image') return 'design';
     if (file.kind === 'evidence' || /\/checklists\//i.test(file.path) ||
@@ -16,11 +17,25 @@ export function evidenceRole(file) {
 
 export function evidenceProducers(spec, generators) {
     return generators.map(generator => {
-        const producer = generator.id === 'preview' ? 'Spec Kit Preview' : 'Data Model Diagram';
-        const path = generator.id === 'preview' ? 'preview/wireflow.html' : 'data-model-diagram.mmd';
-        return { ...generator, role: generator.id === 'preview' ? 'design' : 'diagrams',
-            output: `${spec}/${path}`, method: 'chat', producer };
+        const producer = { preview: 'Spec Kit Preview', wireframe: 'Wireframe', 'data-model-diagram': 'Data Model Diagram' }[generator.id];
+        return { ...generator, role: generator.id === 'data-model-diagram' ? 'diagrams' : 'design',
+            method: 'chat', producer };
     });
+}
+
+export function orderedHookArtifacts(spec, files, bindings, generators) {
+    const steps = ['specify', 'plan', 'tasks', 'implement'];
+    return bindings.filter(binding => steps.includes(binding.step)).flatMap(binding => {
+        if (!['speckit.data-model-diagram.generate', 'speckit.wireframe.generate', 'speckit.wireframe.review'].includes(binding.command)) return [];
+        const generator = generators.find(generator => generator.id === binding.extension);
+        if (!generator) return [];
+        const matches = files.filter(file => generator.directory
+            ? file.path.startsWith(`${generator.output}/`) && /\.svg$/i.test(file.path)
+            : file.path === generator.output);
+        return [{ ...binding, generator: generator.id, label: generator.label, reason: generator.reason,
+            files: matches, output: generator.output, provenance: 'configured-boundary' }];
+    }).sort((a, b) => steps.indexOf(a.step) - steps.indexOf(b.step) ||
+        (a.when === b.when ? a.index - b.index : a.when === 'before' ? -1 : 1));
 }
 
 function mermaidFences(text) {
