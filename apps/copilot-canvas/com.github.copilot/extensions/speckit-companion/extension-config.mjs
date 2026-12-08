@@ -153,7 +153,8 @@ function packageSetup(root, id, registration) {
     const templates = new Set(entries.filter(entry => typeof entry?.template === 'string').map(entry => entry.template.toLowerCase()));
     for (const entry of entries) {
         const name = entry?.name;
-        if (!fileName(name) || seen.has(name.toLowerCase())) return { ...info, files: [], problem: 'The manifest has an unsafe or duplicate config filename.' };
+        const governance = id === 'arch-governance' && manifest.extension.version === '1.2.3' && name === '.spec-arch-governance.yml';
+        if ((!fileName(name) && !governance) || seen.has(name.toLowerCase())) return { ...info, files: [], problem: 'The manifest has an unsafe or duplicate config filename.' };
         seen.add(name.toLowerCase());
         const file = { name, description: label(entry.description), required: entry.required === true, template: null, fields: null };
         info.files.push(file);
@@ -161,6 +162,29 @@ function packageSetup(root, id, registration) {
             if (fileName(entry.template) && projectPath(root, `${base}/${entry.template}`) &&
                 lstatSync(join(directory, entry.template)).nlink === 1) file.template = entry.template;
             else file.templateUnavailable = true;
+        }
+        if (governance) {
+            file.path = name;
+            file.requiresExisting = true;
+            file.fields = [
+                { key: 'role', title: 'Repository role', type: 'string', choices: ['source', 'build', 'standalone'], required: true },
+                { key: 'namespace', title: 'ADR namespace', type: 'string', maxLength: 64, required: true },
+                { key: 'mode', title: 'Governance mode', type: 'string', choices: ['advisory', 'blocking'], required: true },
+                { key: 'resolve', title: 'Citation resolution', type: 'string', choices: ['filesystem', 'git', 'registry'], required: true },
+                { key: 'adr_dir', title: 'ADR directory', type: 'string', required: true },
+                { key: 'specs_dir', title: 'Specifications directory', type: 'string', required: true },
+                { key: 'governance_adr', title: 'Governance ADR', type: 'string', required: true },
+            ];
+            continue;
+        }
+        if (id === 'worktrees' && manifest.extension.version === '1.3.2' && name === 'worktree-config.yml') {
+            file.fields = [
+                { key: 'layout', title: 'Worktree layout', type: 'string', choices: ['nested', 'sibling'], required: false },
+                { key: 'auto_create', title: 'Create a worktree after Specify', type: 'boolean', required: false },
+                { key: 'vscode_open_after_create', title: 'Open VS Code after creation', type: 'boolean', required: false },
+                { key: 'vscode_open_mode', title: 'VS Code open mode', type: 'string', choices: ['new-window', 'reuse-window', 'print-command'], required: false },
+            ];
+            continue;
         }
         if (!editableName(name) || templates.has(name.toLowerCase())) continue;
         try {
@@ -228,7 +252,7 @@ function configDocument(raw, name) {
 }
 
 function inspectFile(root, setup, file) {
-    const path = `${setup.base}/${file.name}`;
+    const path = file.path ?? `${setup.base}/${file.name}`;
     let state;
     try {
         const raw = file.fields?.some(field => !field.hostOnly) ? read(root, path) : regularFile(root, path);
@@ -244,8 +268,9 @@ function inspectFile(root, setup, file) {
     const view = {
         path, name: file.name, description: file.description, required: file.required, template: file.template,
         templateUnavailable: file.templateUnavailable, problem: state.problem,
-        present: state.problem ? null : Boolean(state.raw), canEdit: !state.problem && Boolean(editable(file)), fields,
-        reason: file.schemaProblem ? 'The declared field schema is unreadable or unsupported.' : !fields ? 'No supported field schema is declared.' : null,
+        present: state.problem ? null : Boolean(state.raw), canEdit: !state.problem && Boolean(editable(file)) && (!file.requiresExisting || Boolean(state.raw)), fields,
+        reason: file.requiresExisting && !state.raw ? 'Run the extension installation ceremony to establish topology before editing these settings.'
+            : file.schemaProblem ? 'The declared field schema is unreadable or unsupported.' : !fields ? 'No supported field schema is declared.' : null,
     };
     return { ...state, view };
 }
@@ -267,6 +292,25 @@ function configuredHooks(root, id) {
     } catch {
         return { known: false, hooks: [] };
     }
+}
+
+export function extensionHookBindings(root) {
+    const file = read(root, HOOKS);
+    if (!file) return { revision: null, bindings: [] };
+    const { hooks = {} } = yamlMetadata(file.text) ?? {};
+    if (!record(hooks)) throw new Error('The extension hook registry is not a mapping.');
+    const bindings = [];
+    for (const [phase, entries] of Object.entries(hooks)) {
+        const match = /^(before|after)_([a-zA-Z][a-zA-Z0-9_-]{0,63})$/.exec(phase);
+        if (!match || !Array.isArray(entries)) continue;
+        entries.forEach((entry, index) => {
+            if (!record(entry) || typeof entry.extension !== 'string' || !idPattern.test(entry.extension)) return;
+            bindings.push({ extension: entry.extension, step: match[2], when: match[1], index,
+                command: typeof entry.command === 'string' && /^speckit[.-][a-zA-Z0-9_.-]+$/.test(entry.command) ? entry.command : null,
+                enabled: entry.enabled !== false, optional: entry.optional === true });
+        });
+    }
+    return { revision: digest(file.text), bindings };
 }
 
 export function createExtensionConfig() {
@@ -313,7 +357,8 @@ export function createExtensionConfig() {
         if (!editable(file ?? {})) throw new Error('Choose a file with a supported field schema.');
         const state = inspectFile(root, setup, file);
         if (state.problem) throw new Error(state.problem);
-        return { ...state, file, directory: setup.directory, revision: revision(root, generation, registry, setup, file, state.raw) };
+        if (!state.view.canEdit) throw new Error(state.view.reason ?? 'This settings file is read-only.');
+        return { ...state, file, directory: join(root, dirname(state.path)), revision: revision(root, generation, registry, setup, file, state.raw) };
     }
 
     function preview(root, generation, body) {

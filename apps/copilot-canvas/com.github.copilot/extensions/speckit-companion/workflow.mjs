@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { nodeFile, readableNode, readPipelineBuildState, readStockWorkflow, setHookEnabled, stockFileToOpen } from './vendor/pipeline-host.mjs';
+import { extensionHookBindings } from './extension-config.mjs';
 
 const exec = promisify(execFile);
 const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(value);
@@ -189,7 +190,7 @@ export function createWorkflowHost({ send }) {
         if (!['ready', 'readNode', 'readFrame', 'openNode', 'openConfig', 'openStockFile', 'dismissFirstRun', 'undo'].includes(type)) pendingUndo = null;
         if (type === 'ready') return [await graph(root)];
         if (type === 'dismissFirstRun') { dismissed = true; return [await graph(root)]; }
-        if (['selectStockWorkflow', 'runStockCommand', 'setStockHook'].includes(type) &&
+        if (['selectStockWorkflow', 'runStockCommand'].includes(type) &&
             existsSync(join(root, '.specify', 'extensions', 'companion'))) throw new Error('This action is only available for stock Spec Kit.');
         if (type === 'selectStockWorkflow') {
             if (!readStockWorkflow(root).workflows.some(w => w.id === message.id)) throw new Error('That workflow is not installed.');
@@ -209,6 +210,9 @@ export function createWorkflowHost({ send }) {
             const file = join(root, '.specify', 'extensions.yml');
             if (!within(realpathSync(root), realpathSync(file)) || lstatSync(file).isSymbolicLink()) throw new Error('The extension registry must be a file inside the project.');
             const old = readFileSync(file, 'utf8');
+            const hooks = extensionHookBindings(root);
+            const hook = hooks.bindings.find(hook => hook.step === message.step && hook.when === message.when && hook.index === message.index);
+            if (!hook || (message.revision !== undefined && message.revision !== hooks.revision)) throw new Error('The hook registry changed. Refresh its switches before saving.');
             const result = setHookEnabled(old, message);
             if ('error' in result) throw new Error(result.error);
             atomicReplace(file, old, result.text);

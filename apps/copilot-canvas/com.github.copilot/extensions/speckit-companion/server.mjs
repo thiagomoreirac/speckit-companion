@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { buildSnapshot, findSpec, readSpecDetail, recordLive, resolveSpecDirs, specWatchBase } from './specs-core.mjs';
 import { customActions, customSteps, customWorkflowPhases, customWorkflows, targetCustomAction } from './custom-workflows.mjs';
 import { inspectSettings, saveSettings, settingValues, SETTINGS_PATH } from './settings.mjs';
-import { STEP_COMMANDS, availableCommands, buildAskPrompt, buildInstallPrompt, buildPrompt, buildSpecifyPrompt, buildStepPreamble, commandPattern, commandSetFor, deliveryReconcilePrompt, detectCommandSet, resolveCommand, runInstructionsDoc, specifyChoices, stepInstructionsName, writeRunInstructions, writerPath } from './prompts.mjs';
+import { STEP_COMMANDS, availableCommands, buildAskPrompt, buildInstallPrompt, buildPrompt, buildSpecifyPrompt, buildStepPreamble, commandPattern, commandSetFor, deliveryReconcilePrompt, detectCommandSet, phaseSessionPrompt, resolveCommand, resumeAutoPrompt, runInstructionsDoc, specifyChoices, stepInstructionsName, writeRunInstructions, writerPath } from './prompts.mjs';
 import { BUSY, recordStep, updateReviewRecord } from './run-record.mjs';
 import { addComment, buildReviewComment, editComment, markApplied, pendingForDoc, refinementPrompt, removeComment } from './vendor/review-comments.mjs';
 import { stepEvidence, withRunningStep } from './spec-rules.mjs';
@@ -20,7 +20,7 @@ import { listWorktrees, pickFolder } from './folder-picker.mjs';
 import { artifactReviews, codeRevision, compareEvidence, entityDiagram, evidenceInventory, impactPrompt, linkedMarker, listWork, projectPath, readEvidence, recordArtifactReview, writeWork, writeWorkLink } from './vendor/work-evidence.mjs';
 import { wireflowPreview } from './vendor/wireflow-preview.mjs';
 import { createEcosystem, deliveryConfiguration, evidenceGenerationRequest, evidenceGenerators, extensionIntake, inspectWorkflowRun, integrationSnapshot, newProductChangePath, workflowRunInventory } from './ecosystem.mjs';
-import { createExtensionConfig, extensionSetupSummary } from './extension-config.mjs';
+import { createExtensionConfig, extensionHookBindings, extensionSetupSummary } from './extension-config.mjs';
 import { createWorkflowHost } from './workflow.mjs';
 import { createBusinessPlanHost } from './business-plan.mjs';
 import { createProjectFiles } from './project-files.mjs';
@@ -32,6 +32,7 @@ import { blueprintHandoff, listAutomationBlueprints } from './automation-bluepri
 import { coordinatedSession, dedicatedWorkHandoff } from './work-handoff.mjs';
 import { deliveryLedgerForSnapshot, deliveryRecoveryPrompt, listDeliveryLedger, readDeliveryRecord, reconcileDeliveryRecord, recoverDeliverySession } from './delivery-ledger.mjs';
 import { readAutonomyPolicy, resolveAutonomyRequest } from './autonomy-policy.mjs';
+import { coordinatorInventory, coordinatorSnapshot, saveCoordinatorConfiguration, requestCoordinator, claimCoordinator, reconcileCoordinator, coordinatorPrompt } from './coordinator.mjs';
 import { cloudGateInbox, decisionReconcilePrompt } from './cloud-gates.mjs';
 import { ALL_SORT_MODES, comparators } from './vendor/specs-sort.mjs';
 import { FORCE_STATUS_CHOICES, forceSpecContextStatus, lifecycleFallback, reactivateSpecContext, setSpecContextStatus, updateSpecContextStrict } from './vendor/spec-lifecycle.mjs';
@@ -44,6 +45,7 @@ const ASSETS = {
     '/ecosystem.js': ['ecosystem.js', 'text/javascript; charset=utf-8'],
     '/routines.js': ['routines.js', 'text/javascript; charset=utf-8'],
     '/decisions.js': ['decisions.js', 'text/javascript; charset=utf-8'],
+    '/coordinator.js': ['coordinator.js', 'text/javascript; charset=utf-8'],
     '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
     '/viewer.css': ['../vendor/viewer.css', 'text/css; charset=utf-8'],
     '/states-select.mjs': ['../vendor/states-select.mjs', 'text/javascript; charset=utf-8'],
@@ -149,6 +151,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         settingsTimer: null,
         deliveryTimer: null,
         decisionsTimer: null,
+        coordinatorTimer: null,
         sortModes: new Map(),
     };
 
@@ -563,6 +566,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         clearTimeout(state.settingsTimer);
         clearTimeout(state.deliveryTimer);
         clearTimeout(state.decisionsTimer);
+        clearTimeout(state.coordinatorTimer);
         for (const watcher of state.watchers) watcher.close();
         state.watchers.clear();
         state.root = nextRoot;
@@ -747,6 +751,10 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         watchSpecDir('.speckit-companion/cloud-gates', () => {
             clearTimeout(state.decisionsTimer);
             state.decisionsTimer = setTimeout(() => emit('decisions-changed', { root: state.root }), DEBOUNCE_MS);
+        });
+        watchSpecDir('.speckit-companion/coordinator', () => {
+            clearTimeout(state.coordinatorTimer);
+            state.coordinatorTimer = setTimeout(() => emit('coordinator-changed', { root: state.root }), DEBOUNCE_MS);
         });
         watchSpecDir('.vscode', (_event, name) => {
             if (name != null && String(name) !== 'settings.json') return;
@@ -946,6 +954,8 @@ export async function createSpecServer({ root, workingDirectory = root, instance
 
     async function run(query, command, delivery = {}) {
         const spec = requireSpec(query);
+        if (delivery.sessionTarget !== undefined && !['current', 'new'].includes(delivery.sessionTarget)) throw new Error('Choose the current session or a new session.');
+        const inNewSession = delivery.sessionTarget === 'new';
         if (state.workflowAssignments.has(spec.id)) {
             throw Object.assign(new Error('The selected workflow is still being saved to this spec. Wait for the board to refresh before continuing.'), { status: 409 });
         }
@@ -966,17 +976,25 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         const customStep = workflow && Object.hasOwn(customSteps(workflow), command) ? customSteps(workflow)[command] : null;
         if (workflow && STEP_COMMANDS.includes(command) && !customStep) throw new Error(`The ${workflow.name} workflow has no ${command} command configured.`);
         const set = commandSetFor(state.root, spec.workflow);
+        if (command === 'resume-auto') {
+            if (workflow || !availableCommands(set).includes('resume')) throw new Error('Autonomous resume requires the installed Companion workflow.');
+            const prompt = resumeAutoPrompt(spec.id, set, resolveCommand(state.root, 'resume', set, settings.commandFormat));
+            return deliver(spec.id, command, inNewSession ? phaseSessionPrompt(state.root, spec.id, command, prompt) : prompt);
+        }
         const spelling = availableCommands(set).includes(command) ? resolveCommand(state.root, command, set, settings.commandFormat) : null;
         const line = buildPrompt(command, spec.id, set, spelling);
         if (command === 'taskstoissues') return deliver(spec.id, command, `${line}\n\nReviewed GitHub destination: https://github.com/${delivery.deliveryTarget}\nReviewed tasks SHA-256: ${delivery.deliveryVersion}. Before making any GitHub changes, verify that origin and its effective URL still resolve to this exact GitHub repository, that the tasks file matches this hash, and that no other delivery extension owns this workflow. Stop and report if any check fails. Never create issues in another repository.`);
         const startedAt = new Date(now());
-        const preamble = customStep || settings.aiContextInstructions === false ? null : buildStepPreamble(command, spec.id, state.root, set, startedAt, writer());
+        const preamble = inNewSession || customStep || settings.aiContextInstructions === false ? null : buildStepPreamble(command, spec.id, state.root, set, startedAt, writer());
         const file = preamble ? writeRunInstructions(state.root, stepInstructionsName(command, spec.id), runInstructionsDoc(line.split('\n')[0], preamble, spelling?.instructions)) : null;
         let prompt = customStep ? `${customStep} ${spec.id}` : buildPrompt(command, spec.id, set, spelling, file);
-        if (!STEP_COMMANDS.includes(command)) return deliver(spec.id, command, prompt, file);
         const { context, note } = decisionContext(state.root, spec.id);
         if (note) log(`[speckit-canvas] ${note}`);
         if (context) prompt += `\n\n${context}`;
+        if (inNewSession && (STEP_COMMANDS.includes(command) || command === 'resume')) {
+            return deliver(spec.id, command, phaseSessionPrompt(state.root, spec.id, command, prompt), file);
+        }
+        if (!STEP_COMMANDS.includes(command)) return deliver(spec.id, command, prompt, file);
         // The run is known before the send, so a turn that starts while the send is still in flight finds it.
         const trackTurn = !state.bound?.sessionId;
         const earlier = state.runs.get(spec.id);
@@ -1089,7 +1107,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         };
     }
 
-    async function runCustomPhase(specQuery, phaseName) {
+    async function runCustomPhase(specQuery, phaseName, delivery = {}) {
         assertSettingsValid();
         const spec = requireSpec(specQuery);
         const settings = settingsFor();
@@ -1099,6 +1117,11 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         if (!phase) throw new Error('This custom workflow phase changed or is no longer available. Reopen the spec.');
         if (state.phaseRun) throw Object.assign(new Error('Wait for the current custom phase to settle before sending another.'), { status: 409 });
         if (spec.done) throw Object.assign(new Error('Reactivate the spec before running a custom phase.'), { status: 409 });
+        if (delivery.sessionTarget !== undefined && !['current', 'new'].includes(delivery.sessionTarget)) throw new Error('Choose the current session or a new session.');
+        if (delivery.sessionTarget === 'new') {
+            const prompt = `${phase.command} ${spec.id}\n\nRun only this configured phase.${phase.file ? ` Its configured output is ${JSON.stringify(phase.file)}.` : ''}`;
+            return deliver(spec.id, phase.name, phaseSessionPrompt(state.root, spec.id, phase.name, prompt));
+        }
         const marker = state.bound ? null : `Canvas phase request: ${randomUUID()}`;
         const run = { ...phase, spec: spec.id, workflow: spec.workflow, dir: safeSpecContextDirectory(spec), marker,
             sentAt: new Date(now()).toISOString(), startedAt: null };
@@ -1165,7 +1188,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         return { recorded: true };
     }
 
-    function changeReview(body) {
+    async function changeReview(body) {
         const spec = requireSpec(body.spec);
         if (!['add', 'edit', 'remove'].includes(body.action)) throw new Error('Unknown review action.');
         if (body.action !== 'add' && (typeof body.id !== 'string' || !body.id)) throw new Error('A review id is required.');
@@ -1184,10 +1207,24 @@ export async function createSpecServer({ root, workingDirectory = root, instance
             if (ctx.status === 'completed' || ctx.status === 'archived') throw new Error('Review notes on a closed spec are read-only.');
             if (body.action === 'add') return addComment(ctx, note);
             if (!Array.isArray(ctx.reviewComments) || !ctx.reviewComments.some(c => c?.id === body.id)) throw new Error('That review note no longer exists.');
-            return body.action === 'edit' ? editComment(ctx, body.id, text) : removeComment(ctx, body.id);
+            const next = body.action === 'edit' ? editComment(ctx, body.id, text) : removeComment(ctx, body.id);
+            if (body.action === 'edit') note = next.reviewComments.find(comment => comment.id === body.id);
+            return next;
         });
         rescan();
-        return { saved: true };
+        if (body.action === 'remove') return { saved: true };
+        let prompt;
+        state.reviewDispatches++;
+        try {
+            const doc = reviewDocument(spec, note.doc);
+            prompt = `${refinementPrompt(`${spec.id}/${doc.fileName}`, [note])}\n\nApply only this saved note to its anchored item. Preserve unrelated work. Prompt delivery is not proof of application; leave the note pending until the document change is verified.`;
+            const result = await deliver(spec.id, 'apply review note', prompt);
+            return { saved: true, ...result, ...(!result.sent ? { warning: 'The note is saved and pending, but Copilot did not accept its application request.' } : {}) };
+        } catch (error) {
+            return { saved: true, sent: false, prompt, warning: `The note is saved and pending, but its application request failed: ${error.message}` };
+        } finally {
+            state.reviewDispatches--;
+        }
     }
 
     async function refine(body) {
@@ -1300,8 +1337,9 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         return run;
     }
 
-    async function specify(description, workflow, source) {
+    async function specify(description, workflow, source, delivery = {}) {
         assertSettingsValid();
+        if (delivery.sessionTarget !== undefined && !['current', 'new'].includes(delivery.sessionTarget)) throw new Error('Choose the current session or a new session.');
         if (state.pendingSpecify?.provenance || (source && state.pendingSpecify)) throw new Error('Wait for the current spec request to settle before drafting another linked spec.');
         let provenance;
         if (source !== undefined && source !== null) {
@@ -1315,6 +1353,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
             const command = customSteps(custom).specify;
             if (!command || typeof description !== 'string' || !description.trim()) throw new Error('Enter a description and choose a workflow with a Specify command.');
             const prompt = `${command} ${description.trim()}\n\nUse the ${JSON.stringify(custom.name)} workflow.`;
+            if (delivery.sessionTarget === 'new') return { ...await deliver(null, 'specify', phaseSessionPrompt(state.root, null, 'specify', prompt)), workflow: custom.name, command: command.slice(1) };
             const earlier = state.pendingSpecify;
             const mine = {
                 prompt,
@@ -1352,6 +1391,10 @@ export async function createSpecServer({ root, workingDirectory = root, instance
             throw Object.assign(error, { status: 400 });
         }
         const file = built.instructionsDoc ? writeRunInstructions(state.root, built.instructionsName, built.instructionsDoc) : null;
+        if (delivery.sessionTarget === 'new') return {
+            ...await deliver(null, built.command, phaseSessionPrompt(state.root, null, built.command, built.prompt), file),
+            workflow: built.workflow, command: built.command,
+        };
         const earlier = state.pendingSpecify;
         const mine = { prompt: built.prompt, startedAt: built.startedAt, started: false, known: new Set(state.snapshot.specs.map(s => s.id)), track: !state.bound?.sessionId, owned: built.workflow === 'speckit' && !writer(), provenance };
         saveLinkedDraft(mine);
@@ -1442,6 +1485,10 @@ export async function createSpecServer({ root, workingDirectory = root, instance
             for (const item of info.packages[0].installed) item.setup = extensionSetupSummary(state.root, item);
             return sendJson(res, 200, { ...info, localSetup: state.root === state.workingDirectory && !state.bound, root: state.root });
         }
+        if (req.method === 'GET' && pathname === '/api/workflow/hooks') return sendJson(res, 200, {
+            root: state.root, ...extensionHookBindings(state.root),
+            editable: state.root === state.workingDirectory && !state.bound,
+        });
         if (req.method === 'GET' && pathname === '/api/workflow-runs') {
             const runs = workflowRunInventory(state.root).map(({ feature, ...run }) => run);
             return sendJson(res, 200, { root: state.root, runs, terminalAvailable: Boolean(openTerminal) && state.root === state.workingDirectory && !state.bound });
@@ -1517,8 +1564,19 @@ export async function createSpecServer({ root, workingDirectory = root, instance
             const set = commandSetFor(state.root, spec.workflow);
             const custom = workflowFor(spec, settings);
             const actions = customActions(settings, custom).map(action => ({ ...action, prompt: targetCustomAction(action, spec.id) }));
+            const { orderedHookArtifacts } = await import('./evidence-artifacts.mjs');
+            let hookArtifacts = [], hookArtifactsError;
+            try {
+                hookArtifacts = orderedHookArtifacts(spec.id, evidenceInventory(state.root, spec.id),
+                    extensionHookBindings(state.root).bindings, evidenceGenerators(state.root, spec.id));
+            } catch (error) {
+                hookArtifactsError = `Hook artifacts unavailable: ${error.message}`;
+                log(`[speckit-canvas] ${hookArtifactsError}`);
+            }
             return sendJson(res, 200, {
                 ...detail,
+                hookArtifacts,
+                hookArtifactsError,
                 spec: { ...present(detail.spec), workflowError: state.workflowErrors.get(spec.id) ?? unavailable },
                 commandSet: set,
                 commands: availableCommands(set),
@@ -1543,9 +1601,34 @@ export async function createSpecServer({ root, workingDirectory = root, instance
             return;
         }
 
+        if (req.method === 'GET' && pathname === '/api/coordinator') {
+            return sendJson(res, 200, { root: state.root, ...coordinatorSnapshot(state.root),
+                inventory: coordinatorInventory(state.root, state.snapshot.specs),
+                specs: state.snapshot.specs.map(spec => ({ id: spec.id, title: spec.title, status: spec.status, steps: spec.steps, done: spec.done })),
+                autonomyPolicy: readAutonomyPolicy(state.root) });
+        }
+
         if (req.method === 'POST') {
-            const body = await readJson(req, ['/api/workflow', '/api/business-plan', '/api/project-files/save', '/api/spec-file/save', '/api/settings'].includes(pathname) ? 1024 * 1024 : ['/api/report/create', '/api/project-files/create', '/api/reports/triage', '/api/work/apply-idea'].includes(pathname) ? 256 * 1024 : BODY_LIMIT);
+            const body = await readJson(req, ['/api/workflow', '/api/business-plan', '/api/project-files/save', '/api/spec-file/save', '/api/settings', '/api/coordinator/save'].includes(pathname) ? 1024 * 1024 : ['/api/report/create', '/api/project-files/create', '/api/reports/triage', '/api/work/apply-idea'].includes(pathname) ? 256 * 1024 : BODY_LIMIT);
             if (body.expectedRoot !== undefined && body.expectedRoot !== state.root) throw new Error('The repository changed. Refresh the board and try again.');
+            if (['/api/coordinator/save', '/api/coordinator/action'].includes(pathname)) {
+                if (body.expectedRoot !== state.root) throw new Error('Reload Coordinator for the selected repository.');
+                if (pathname.endsWith('/save')) {
+                    return sendJson(res, 200, saveCoordinatorConfiguration(state.root, body, coordinatorInventory(state.root, state.snapshot.specs)));
+                }
+                let model = coordinatorSnapshot(state.root);
+                const expected = model.run?.revision ?? model.config.revision;
+                if (body.revision !== expected) throw Object.assign(new Error('Coordinator changed. Reload before acting.'), { status: 409 });
+                if (['review', 'improve'].includes(body.action) && body.policyRevision !== model.config.revision) {
+                    throw Object.assign(new Error('Policy changed. Reload the saved section before reviewing.'), { status: 409 });
+                }
+                if (state.root !== state.workingDirectory || state.bound) throw new Error('Send coordinator requests from the source repository session, not a bound child.');
+                if (body.action === 'start') {
+                    requestCoordinator(state.root, model.config.revision);
+                    model = coordinatorSnapshot(state.root);
+                }
+                return sendJson(res, 200, await deliver(null, `coordinator ${body.action}`, coordinatorPrompt(state.root, model, body.action, body)));
+            }
             if (['/api/routines/save', '/api/routines/save-blueprint', '/api/routines/review', '/api/routines/blueprint-review', '/api/routines/archive', '/api/routines/manage'].includes(pathname)) {
                 if (body.expectedRoot !== state.root) throw new Error('Reopen Routines for the selected repository.');
                 if (pathname.endsWith('/save')) return sendJson(res, 200, saveRoutine(state.root, body));
@@ -1690,6 +1773,17 @@ export async function createSpecServer({ root, workingDirectory = root, instance
                 if (body.expectedRoot !== state.root) throw new Error('Refresh integrations for the selected repository.');
                 return sendJson(res, 200, await ecosystem.assistedSetup(state.root));
             }
+            if (pathname === '/api/integrations/config/assist') {
+                if (body.expectedRoot !== state.root || state.root !== state.workingDirectory || state.bound) throw new Error('Open setup in the session that owns this repository.');
+                const setup = extensionConfig.open(state.root, state.rootRevision, body.id, true);
+                if (typeof body.request !== 'string' || !body.request.trim() || body.request.length > 4000) throw new Error('Describe the configuration change.');
+                return sendJson(res, 200, await deliver(null, 'configure extension', [
+                    `Configure only the registered ${JSON.stringify(setup.id)} extension in ${JSON.stringify(state.root)}.`,
+                    `Requested change: ${JSON.stringify(body.request.trim())}`,
+                    'Read its installed manifest and setup instructions. Preview exact project configuration and template changes and obtain required decisions before writing. Keep secrets outside the repository and do not expose existing credentials in chat.',
+                    'Preserve existing nested settings, governance checks and recovery files. Blocking/advisory policy changes require review; do not disable checks to make validation pass. Do not refresh pins, index or recall conversations, enable issue emission, access external services, run phases, commit, or publish.',
+                ].join('\n')));
+            }
             if (pathname === '/api/evidence/generation-preview' || pathname === '/api/evidence/generate') {
                 if (body.expectedRoot !== state.root || (state.root !== state.workingDirectory && !state.bound)) {
                     throw new Error('Open Evidence in the Copilot session for this repository.');
@@ -1711,8 +1805,8 @@ export async function createSpecServer({ root, workingDirectory = root, instance
                     return sendJson(res, 200, writeNativeEvidence(state.root, spec.id, body));
                 }
                 const { prompt, skillPath, revision, ...review } = evidenceGenerationRequest(state.root, spec.id, body.generator, body.fidelity);
-                let outputRevision = null;
-                if (review.overwrite) {
+                let outputRevision = review.outputRevision ?? null;
+                if (review.overwrite && !review.directory) {
                     try { outputRevision = readEvidence(state.root, spec.id, review.output).revision; } catch { /* Output may exceed the viewer's smaller byte limit. */ }
                 }
                 const request = { ...review, target: state.bound?.name ?? 'This Copilot chat',
@@ -1764,7 +1858,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
                 if (!action?.autoExecute) throw new Error('This command changed or is not available to send. Reopen the spec.');
                 return sendJson(res, 200, await deliver(spec.id, 'custom command', targetCustomAction(action, spec.id)));
             }
-            if (pathname === '/api/custom-step') return sendJson(res, 200, await runCustomPhase(body.spec, body.step));
+            if (pathname === '/api/custom-step') return sendJson(res, 200, await runCustomPhase(body.spec, body.step, body));
             if (pathname === '/api/checkpoint') return sendJson(res, 200, await runCheckpoint(body.spec, body.id, body.approved));
             if (pathname === '/api/checkpoint/commit-complete') return sendJson(res, 200, await markCommitComplete(body.spec, body.confirmed));
             if (pathname === '/api/sort') {
@@ -1868,7 +1962,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
                 return sendJson(res, 200, await run(body.spec, body.command, body));
             }
             if (pathname === '/api/lifecycle') return sendJson(res, 200, await changeLifecycle(body));
-            if (pathname === '/api/review') return sendJson(res, 200, changeReview(body));
+            if (pathname === '/api/review') return sendJson(res, 200, await changeReview(body));
             if (pathname === '/api/refine') return sendJson(res, 200, await refine(body));
             if (pathname === '/api/project-files/open') return sendJson(res, 200, projectFiles.open(state.root, body.path));
             if (pathname === '/api/project-files/refine' || pathname === '/api/project-files/create') {
@@ -1925,6 +2019,9 @@ export async function createSpecServer({ root, workingDirectory = root, instance
                 }
             }
             if (pathname === '/api/workflow') {
+                if (body.type === 'setStockHook' && (body.expectedRoot !== state.root || state.root !== state.workingDirectory || state.bound || !idle() || state.busy)) {
+                    throw new Error('Change hook switches in the owning session after the current operation finishes.');
+                }
                 state.workflowActions++;
                 try {
                     return sendJson(res, 200, { messages: await workflowHost.run(state.root, body) });
@@ -1955,7 +2052,7 @@ export async function createSpecServer({ root, workingDirectory = root, instance
             }
             if (pathname === '/api/specify') {
                 if (body.source && body.expectedRoot !== state.root) throw new Error('Reopen the source in this repository before drafting a linked spec.');
-                return sendJson(res, 200, await specify(body.description, body.workflow, body.source));
+                return sendJson(res, 200, await specify(body.description, body.workflow, body.source, body));
             }
             if (pathname === '/api/install') return sendJson(res, 200, await install());
         }
@@ -2018,6 +2115,9 @@ export async function createSpecServer({ root, workingDirectory = root, instance
         selectCoordinatedSession,
         prepareDedicatedWork,
         getAutonomyPolicy: () => ({ root: state.root, ...readAutonomyPolicy(state.root) }),
+        getCoordinator: () => ({ root: state.root, ...coordinatorSnapshot(state.root), autonomyPolicy: readAutonomyPolicy(state.root) }),
+        claimCoordinator: (input, runtimeId) => claimCoordinator(state.root, input, runtimeId),
+        reconcileCoordinator: (input, runtimeId) => reconcileCoordinator(state.root, input, runtimeId),
         listAutomationBlueprints: () => ({ root: state.root, ...listAutomationBlueprints(state.root) }),
         getMultichannelDecisions: () => ({ ...cloudGateInbox(state.root), adrPromotions: previewDecisionPromotions(state.root) }),
         previewAdrPromotions: () => ({ root: state.root, ...previewDecisionPromotions(state.root) }),
@@ -2058,11 +2158,14 @@ export async function createSpecServer({ root, workingDirectory = root, instance
             clearTimeout(state.settingsTimer);
             clearTimeout(state.deliveryTimer);
             clearTimeout(state.decisionsTimer);
+            clearTimeout(state.coordinatorTimer);
             for (const timer of state.retries) clearTimeout(timer);
             for (const watcher of state.watchers) watcher.close();
             for (const client of state.clients) client.end();
-            server.closeAllConnections();
-            await new Promise(resolve => server.close(resolve));
+            await new Promise(resolve => {
+                server.close(resolve);
+                server.closeAllConnections();
+            });
         },
     };
 }

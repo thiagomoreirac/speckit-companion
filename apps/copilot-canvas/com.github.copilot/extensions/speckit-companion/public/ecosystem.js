@@ -145,9 +145,50 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
                     ` · ${hook.enabled} enabled, ${hook.disabled} disabled in project`))) :
                     el('p', {}, data.known ? 'No configured hook bindings found for this extension.' : 'Project hook bindings could not be checked.'),
                 hookNotes);
+            if (info.localSetup && !data.files.some(file => file.canEdit)) {
+                const request = el('textarea', { rows: 2, maxlength: 4000, 'aria-label': 'Desired extension configuration', placeholder: 'Describe the setup or configuration change' });
+                body.append(el('details', { class: 'extension-config-file' },
+                    el('summary', {}, 'Need help with unsupported settings?'), request,
+                    button('Review configuration with Copilot', async () => {
+                        guard();
+                        await sendResult(await api('/api/integrations/config/assist', { id: item.id, request: request.value }), 'the configuration request');
+                    })));
+            }
         } catch (error) {
             body.replaceChildren(el('p', { role: 'alert' }, error.message));
         }
+    }
+    function hookSwitches(pane, updated = () => {}) {
+        const details = el('details', { class: 'ecosystem-panel' }, el('summary', {}, 'Installed extension hooks'));
+        const body = el('div');
+        details.append(body);
+        const expectedRoot = root();
+        const load = () => render(body, async () => {
+            const data = await api('/api/workflow/hooks');
+            if (root() !== expectedRoot || data.root !== expectedRoot) throw new Error('The repository changed. Reopen hook switches.');
+            return [el('p', {}, 'Switch individual bindings on or off. Required policy gates still apply.'),
+                data.bindings.length ? list(...data.bindings.map(hook => {
+                    const toggle = button(hook.enabled ? 'On' : 'Off', async () => {
+                        if (!await confirm('Review hook activation', `${hook.when} ${hook.step}: ${hook.extension}\n${hook.enabled ? 'Disable' : 'Enable'} this configured hook. This does not waive mandatory workflow or policy gates.`, 'Save hook')) return;
+                        if (root() !== expectedRoot || !details.isConnected) throw new Error('The repository changed. Reopen hook switches.');
+                        await api('/api/workflow', { type: 'setStockHook', ...hook, enabled: !hook.enabled, revision: data.revision });
+                        await load();
+                        updated();
+                    });
+                    toggle.classList.add('hook-switch');
+                    toggle.setAttribute('role', 'switch');
+                    toggle.setAttribute('aria-checked', String(hook.enabled));
+                    toggle.setAttribute('aria-label', `${hook.when} ${hook.step}: ${hook.extension}, ${hook.command ?? 'configured hook'}`);
+                    if (!data.editable) toggle.disabled = true;
+                    return el('li', { class: 'extension-setup-row' },
+                        el('div', {}, el('strong', {}, `${hook.when} ${hook.step} · ${hook.extension}`),
+                            el('small', {}, hook.command ?? 'Configured hook', ` · ${hook.optional ? 'Optional' : 'Required'} · ${hook.enabled ? 'Enabled' : 'Disabled'}`)),
+                        toggle);
+                })) : el('p', {}, 'No installed extension hook bindings.'),
+                data.editable ? null : el('p', {}, 'Read-only here; open the owning session to change hooks.')];
+        });
+        details.addEventListener('toggle', () => { if (details.open) load(); });
+        pane.replaceChildren(details);
     }
     function integrations(pane) {
         render(pane, async () => {
@@ -156,13 +197,14 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
             const setup = async id => {
                 if (root() !== info.root) throw new Error('The repository changed. Reopen Integrations.');
                 const request = await api('/api/integrations/preview', { id });
-                if (!await confirm('Review setup', `${info.root}\n\n${request.changes}`, 'Apply setup')) return;
+                const update = id.startsWith('update:');
+                if (!await confirm(update ? 'Review update request' : 'Review setup', `${info.root}\n\n${request.changes}`, update ? 'Send update request' : 'Apply setup')) return;
                 if (root() !== info.root) throw new Error('The repository changed. Review setup again.');
                 const result = await api('/api/integrations/setup', { token: request.token });
                 integrations(pane);
                 notify(result.outcome);
             };
-            const actions = [button('Ask Copilot about setup', async () => sendResult(await api('/api/integrations/assist', {}), 'the setup request'))];
+            const actions = [];
             if (info.localSetup && !info.cli) actions.unshift(button('Set up CLI in this repository', () => setup('cli')));
             if (info.localSetup && info.cli && info.canInitialize) {
                 if (info.offersBashInit) actions.unshift(button('Initialize with Bash scripts', () => setup('init:bash')));
@@ -223,43 +265,70 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
                     { configure: 'Configure', view: 'View setup', manual: 'Manual setup' }[item.setup.mode];
                 const control = button(action, () => extensionSetup(item, info, control));
                 control.setAttribute('aria-label', `${action}: ${item.setup.name}`);
+                const management = [control];
+                if (info.localSetup) {
+                    const candidate = info.catalog.find(candidate => candidate.id === item.id);
+                    if (candidate?.updateAvailable) management.push(button(`Request update to ${candidate.version}`, () => setup(`update:${item.id}`)));
+                    management.push(button(`Remove ${item.setup.name}`, () => setup(`remove:${item.id}`)));
+                }
                 return el('li', { class: 'extension-setup-row' }, el('div', {},
                     el('strong', {}, name), el('small', {}, item.enabled ? 'Enabled in Spec Kit' : 'Not enabled in Spec Kit',
-                        item.priority == null ? '' : ` · Priority ${item.priority}`)), control);
+                        item.priority == null ? '' : ` · Priority ${item.priority}`)), el('div', { class: 'ecosystem-actions' }, management));
             };
+            const hookPane = el('div', { class: 'integration-hooks' });
+            hookSwitches(hookPane);
+            const candidates = el('ul', { class: 'ecosystem-list integration-candidates' });
+            const search = el('input', { class: 'search', type: 'search', placeholder: 'Search extensions', 'aria-label': 'Search curated extensions' });
+            const emptyCandidates = el('p', { role: 'status' });
+            const filterCandidates = () => {
+                const query = search.value.trim().toLocaleLowerCase();
+                let count = 0;
+                for (const row of candidates.children) {
+                    row.hidden = !row.dataset.search.includes(query);
+                    if (!row.hidden) count++;
+                }
+                emptyCandidates.textContent = count ? '' : 'No extensions match this search.';
+            };
+            search.addEventListener('input', filterCandidates);
+            candidates.append(...info.catalog.map(item => el('li', { dataset: { search: `${item.name} ${item.id} ${item.area} ${item.effect}`.toLocaleLowerCase() } },
+                el('a', { href: item.source, target: '_blank', rel: 'noopener noreferrer' }, item.name),
+                ` ${item.version} · ${item.area}${item.installed ? ' · Installed or detected' : ''}`, el('p', {}, item.effect),
+                el('small', {}, item.certification),
+                item.declaredHooks?.length ? el('p', {}, `Declared hooks: ${item.declaredHooks.join(', ')}.`) : null,
+                item.setupBlocked ? el('p', {}, item.setupBlocked) : null,
+                item.setupAvailable && info.localSetup && info.cli && info.provider === 'copilot' ?
+                    el('div', { class: 'ecosystem-actions' }, button(`Install ${item.name}`, () => setup(item.id))) : null,
+                item.presetSetup && info.localSetup && info.cli && info.provider === 'copilot' ?
+                    el('div', { class: 'ecosystem-actions' }, button(`Install ${item.presetSetup.name}`, () => setup(item.presetSetup.id))) : null)));
             return [
                 el('h3', {}, 'Spec Kit integrations'),
                 el('p', {}, `Compatibility baseline: ${info.baseline}. ${info.cli ? `Local CLI found; active integration: ${info.provider ?? 'not configured'}.` : 'No CLI found in .venv.'}`),
                 el('div', { class: 'ecosystem-actions' }, actions),
                 info.localSetup && info.cli && info.provider === 'copilot' && !info.hasBashPrerequisites ?
                     el('p', {}, 'Data Model Diagram requires a Spec Kit project initialized with Bash scripts.') : null,
-                el('h4', {}, 'Installed packages'),
-                installed.length ? list(...installed.map(extensionRow)) : el('p', {}, 'No extensions registered.'),
+                el('h4', {}, `Installed packages (${installed.length})`),
+                installed.length ? list(...installed.map(extensionRow)) : el('p', {}, 'No extensions registered in this checkout.'),
+                info.discoveryWarning ? el('p', { role: 'alert' }, info.discoveryWarning) : null,
+                info.discovered.length ? el('section', { class: 'integration-discovered' },
+                    el('h4', {}, 'Detected outside the registry'),
+                    el('p', {}, 'These entries are not confirmed installations. Reconcile them with Spec Kit before managing or reinstalling.'),
+                    list(...info.discovered.map(item => el('li', {}, el('strong', {}, item.id), ` · ${item.sources.join(', ')}`)))) : null,
                 list(...info.packages.filter(group => group.kind !== 'extension').map(group => el('li', {}, `${group.kind}: ${group.installed.map(item =>
                     `${packageLabel(item)}${item.enabled ? '' : ' (disabled)'}${item.priority === null || item.priority === undefined ? '' : ` · priority ${item.priority}`}`).join(', ') || 'None'}`))),
-                el('h4', {}, 'Resolved Spec Kit artifacts'),
-                el('p', {}, 'Inspect the command layers, template sources and hook bindings Spec Kit resolves for this checkout. This does not run a hook or predict what a chat session will execute.'),
-                info.localSetup && info.cli ? button('Inspect resolved artifacts', inspect) : el('p', {}, 'Requires a repository-local Spec Kit CLI in the owning session.'),
-                resolved,
-                el('h4', {}, 'Catalog sources'),
-                el('p', {}, 'See where Spec Kit looks for packages, in precedence order. This does not fetch catalog entries or authorize an install.'),
-                info.localSetup && info.cli ? button('Inspect catalog sources', showCatalogs) : el('p', {}, 'Requires the repository-local Spec Kit installation in the owning session.'),
-                catalogSources,
-                el('h4', {}, 'Spec Kit engine runs'),
-                button('Refresh integrations and runs', () => integrations(pane)),
-                engine.runs.length ? runList(engine.runs, { terminalAvailable: engine.terminalAvailable }) : el('p', {}, 'No persisted workflow runs.'),
+                hookPane,
                 el('h4', {}, 'Curated candidates'),
                 el('p', {}, 'Registration does not verify runtime behavior. Only reviewed packages can be installed here, from the repository’s owning Copilot session.'),
-                list(...info.catalog.map(item => el('li', {},
-                    el('a', { href: item.source, target: '_blank', rel: 'noopener noreferrer' }, item.name),
-                    ` ${item.version} · ${item.area}${item.installed ? ' · Installed' : ''}`, el('p', {}, item.effect),
-                    el('small', {}, item.certification),
-                    item.declaredHooks?.length ? el('p', {}, `Declared hooks: ${item.declaredHooks.join(', ')}. Inspect resolved artifacts for configured bindings.`) : null,
-                    item.setupBlocked ? el('p', {}, item.setupBlocked) : null,
-                    item.setupAvailable && info.localSetup && info.cli && info.provider === 'copilot' ?
-                        el('div', { class: 'ecosystem-actions' }, button(`Install ${item.name}`, () => setup(item.id))) : null,
-                    item.presetSetup && info.localSetup && info.cli && info.provider === 'copilot' ?
-                        el('div', { class: 'ecosystem-actions' }, button(`Install ${item.presetSetup.name}`, () => setup(item.presetSetup.id))) : null))),
+                search, emptyCandidates, candidates,
+                el('details', { class: 'integration-advanced' }, el('summary', {}, 'Advanced: sources, artifacts and runs'),
+                    el('h4', {}, 'Resolved Spec Kit artifacts'),
+                    el('p', {}, 'Inspect command layers, templates and hook bindings without running them.'),
+                    info.localSetup && info.cli ? button('Inspect resolved artifacts', inspect) : el('p', {}, 'Requires a repository-local Spec Kit CLI in the owning session.'), resolved,
+                    el('h4', {}, 'Catalog sources'),
+                    info.localSetup && info.cli ? button('Inspect catalog sources', showCatalogs) : el('p', {}, 'Requires a repository-local Spec Kit CLI in the owning session.'), catalogSources,
+                    el('h4', {}, 'Spec Kit engine runs'),
+                    button('Refresh integrations and runs', () => integrations(pane)),
+                    engine.runs.length ? runList(engine.runs, { terminalAvailable: engine.terminalAvailable }) : el('p', {}, 'No persisted workflow runs.'),
+                    button('Ask Copilot about setup', async () => sendResult(await api('/api/integrations/assist', {}), 'the setup request'))),
             ];
         });
     }
@@ -362,7 +431,7 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
     };
     const evidenceBadge = state => el('span', { class: 'evidence-badge', 'data-state': state }, statusLabels[state]);
     let evidenceId = 0;
-    function evidence(detail, run) {
+    function evidence(detail, run, focus = {}) {
         const pane = el('section', { class: 'ecosystem-panel evidence-workbench' });
         const spec = detail.spec.id;
         const gate = run ? gateReference(run) : undefined;
@@ -370,7 +439,8 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
         const prefix = `evidence-${++evidenceId}`;
         const selection = new Map();
         const queued = new Map();
-        let roleId, focusAfter;
+        let roleId, revealAfter;
+        let focusAfter = focus.generator ? 'generator' : undefined;
         const reload = async () => {
             await render(pane, async () => {
                 const [inventory, catalog] = await Promise.all([api(`/api/evidence?id=${q(spec)}`),
@@ -379,6 +449,17 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
                     throw new Error('The repository changed. Reopen Evidence.');
                 }
                 const groups = new Map(evidenceRoles.map(role => [role.id, inventory.files.filter(file => file.role === role.id)]));
+                const focused = inventory.files.find(file => file.path === focus.path);
+                if (focused && !roleId) {
+                    roleId = focused.role;
+                    selection.set(roleId, focused.path);
+                }
+                const focusedGenerator = catalog?.contributions?.find(item => item.id === focus.generator);
+                if (focusedGenerator && !roleId) roleId = focusedGenerator.role;
+                for (const [path, pending] of queued) {
+                    const generator = catalog?.contributions?.find(item => item.id === pending.generator);
+                    if (pending.directory && generator && generator.outputRevision !== pending.previous) queued.delete(path);
+                }
                 const preferred = ['spec.md', 'plan.md', 'tasks.md'];
                 const safeName = path => path.slice(spec.length + 1);
                 groups.get('documents').sort((a, b) => {
@@ -394,6 +475,9 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
                     await reload();
                     if (created) notify('Data model SVG created. Review the new artifact in Diagrams.');
                 });
+                if (focusAfter === 'generator' && focusedGenerator && generate) {
+                    revealAfter = () => generate.reveal(focusedGenerator.role, focusedGenerator.id);
+                }
                 const tabs = evidenceRoles.map(role => {
                     const files = groups.get(role.id);
                     const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -497,6 +581,7 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
             });
             if (focusAfter === 'tab') pane.querySelector('[role="tab"][aria-selected="true"]')?.focus();
             if (focusAfter === 'refresh') pane.querySelector('.evidence-heading button')?.focus();
+            if (focusAfter === 'generator') revealAfter?.();
             focusAfter = null;
         };
         reload();
@@ -517,12 +602,13 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
         if (catalog?.error) controls.append(el('p', { role: 'alert' }, `Evidence generators unavailable: ${catalog.error}`));
         for (const generator of available) {
             const local = generator.method === 'local';
-            const fidelity = generator.fidelity ? el('select', { class: 'search', 'aria-label': 'Wireflow fidelity' },
-                el('option', { value: '' }, 'Choose fidelity'), generator.fidelity.map(value =>
-                    el('option', { value }, `${{ low: 'Low', mid: 'Medium', high: 'High' }[value]} fidelity`))) : null;
+            const wireframe = generator.id === 'wireframe';
+            const fidelity = generator.fidelity ? el('select', { class: 'search', 'aria-label': wireframe ? 'Wireframe theme' : 'Wireflow fidelity' },
+                el('option', { value: '' }, wireframe ? 'Choose theme' : 'Choose fidelity'), generator.fidelity.map(value =>
+                    el('option', { value }, wireframe ? value : `${{ low: 'Low', mid: 'Medium', high: 'High' }[value]} fidelity`))) : null;
             const submit = button(`Review ${generator.label} request`, async () => {
                 const choice = fidelity?.value;
-                if (fidelity && !choice) { fidelity.focus(); throw new Error('Choose a wireflow fidelity first.'); }
+                if (fidelity && !choice) { fidelity.focus(); throw new Error(wireframe ? 'Choose a wireframe theme first.' : 'Choose a wireflow fidelity first.'); }
                 function checkSelection() {
                     if (root() !== expectedRoot || !controls.isConnected || fidelity?.value !== choice) {
                         throw new Error('The selection changed. Review the generation request again.');
@@ -533,19 +619,19 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
                 const request = await api('/api/evidence/generation-preview', input);
                 checkSelection();
                 const copy = [`Required inputs: ${request.inputs.join(', ')}`, `${request.overwrite ? 'Update' : 'Create'}: ${request.output}`,
-                    request.fidelity ? `Fidelity: ${request.fidelity}` : null, `${local ? 'Write to' : 'Send to'}: ${request.target}`, '',
+                    request.fidelity ? `${wireframe ? 'Theme' : 'Fidelity'}: ${request.fidelity}` : null, `${local ? 'Write to' : 'Send to'}: ${request.target}`, '',
                     local ? 'Companion creates only this SVG. It does not send anything to chat or approve evidence.' :
                         'Copilot receives a request. This does not complete generation, approve evidence or advance the workflow.'].filter(line => line !== null).join('\n');
                 if (!await confirm(request.label, copy, local ? 'Create SVG' : 'Send to Copilot')) return;
                 checkSelection();
                 const result = await api('/api/evidence/generate', { ...input, revision: request.revision });
                 if (!local) {
-                    queued.set(request.output, { role: generator.role, previous: request.outputRevision });
+                    queued.set(request.output, { role: generator.role, previous: request.outputRevision, directory: generator.directory, generator: generator.id });
                     updateStatus();
                 }
                 await refresh(generator, result.created);
             });
-            controls.append(el('section', { class: 'evidence-generator', 'data-role': generator.role, tabindex: -1 },
+            controls.append(el('section', { class: 'evidence-generator', 'data-role': generator.role, 'data-generator': generator.id, tabindex: -1 },
                 el('div', {}, el('h4', {}, generator.label),
                     el('p', {}, local ? 'Companion · Run locally' : `${generator.producer} · ${generator.reason ? 'Chat action unavailable' : 'Installed · Send to Copilot'}`),
                     el('code', {}, generator.output.slice(spec.length + 1))),
@@ -553,10 +639,10 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
         }
         if (!entries.length) controls.append(el('p', {}, 'To add a chat generator, install a supported evidence extension in Workflow Builder → Integrations.'));
         controls.append(status);
-        return { controls, updateStatus, reveal: role => {
+        return { controls, updateStatus, reveal: (role, id) => {
             controls.open = true;
             const matches = [...controls.querySelectorAll('.evidence-generator')].filter(row => row.dataset.role === role);
-            (matches.find(row => row.querySelector('button')) ?? matches[0] ?? summary).focus();
+            (matches.find(row => row.dataset.generator === id) ?? matches.find(row => row.querySelector('button')) ?? matches[0] ?? summary).focus();
         } };
     }
     function sourceDisclosure(content, label = 'View source') {
@@ -780,5 +866,5 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
                     gateEvidence && run.reviewVersion ? review : null) : null));
         }));
     }
-    return { integrations, linkedWork, evidence, review };
+    return { integrations, linkedWork, evidence, review, hookSwitches };
 }

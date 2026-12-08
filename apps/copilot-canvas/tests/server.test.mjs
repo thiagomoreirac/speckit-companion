@@ -739,7 +739,9 @@ describe('canvas ecosystem setup', () => {
             writeFileSync(join(root, '.specify', 'extensions', '.registry'), '{"extensions":{"roadmap":{"enabled":true,"version":"0.1.0"},"figma":{"enabled":true,"version":"3.0.0"}}}');
             const { catalog, packages } = integrationSnapshot(root);
             assert.deepEqual(packages[0].installed.map(item => item.id), ['roadmap', 'figma']);
-            assert.deepEqual(catalog.filter(item => item.source.toLowerCase().includes('figma')).map(item => item.source), ['https://github.com/Fyloss/spec-kit-figma']);
+            assert.deepEqual(catalog.filter(item => item.source.toLowerCase().includes('figma')).map(item => item.source), [
+                'https://github.com/Fyloss/spec-kit-figma', 'https://github.com/OmneWave/spec-kit-figma-starter',
+            ]);
             assert.equal(catalog.find(item => item.id === 'figma').certification, 'Installed version 3.0.0 differs from the reviewed version 3.1.1; re-verification needed.');
             for (const id of ['roadmap', 'intake', 'epic', 'adrkit', 'spec-status', 'agent-assign']) {
                 assert.ok(!catalog.some(item => item.id === id), id);
@@ -752,6 +754,55 @@ describe('canvas ecosystem setup', () => {
             const illustrate = catalog.find(item => item.id === 'illustrate');
             assert.equal(illustrate.setupAvailable, true);
             assert.deepEqual(illustrate.declaredHooks, []);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it('surfaces unregistered extensions from configuration and package folders without offering an install', () => {
+        const root = mkdtempSync(join(tmpdir(), 'canvas-inventory-'));
+        try {
+            mkdirSync(join(root, '.specify', 'extensions', 'diagram'), { recursive: true });
+            writeFileSync(join(root, '.specify', 'extensions', 'diagram', 'extension.yml'), 'extension:\n  id: diagram\n');
+            writeFileSync(join(root, '.specify', 'extensions', '.registry'), '{"extensions":{"figma":{"version":"3.1.1"}}}');
+            writeFileSync(join(root, '.specify', 'extensions.yml'), 'installed:\n  - figma\n  - diagram\n  - worktrees\n');
+            mkdirSync(join(root, '.venv', process.platform === 'win32' ? 'Scripts' : 'bin'), { recursive: true });
+            writeFileSync(join(root, '.venv', process.platform === 'win32' ? 'Scripts/specify.exe' : 'bin/specify'), '');
+            writeFileSync(join(root, '.specify', 'integration.json'), '{"default_integration":"copilot"}');
+            const snapshot = integrationSnapshot(root);
+            assert.deepEqual(snapshot.packages[0].installed.map(item => item.id), ['figma']);
+            assert.deepEqual(snapshot.discovered, [
+                { id: 'diagram', sources: ['package folder', 'project configuration'] },
+                { id: 'worktrees', sources: ['project configuration'] },
+            ]);
+            assert.equal(snapshot.catalog.find(item => item.id === 'diagram').setupAvailable, false);
+            assert.equal(snapshot.catalog.find(item => item.id === 'worktrees').setupAvailable, false);
+            assert.throws(() => createEcosystem({}).preview(root, 'worktrees'), /existing extension/);
+            writeFileSync(join(root, '.specify', 'extensions.yml'), 'installed: [bad');
+            assert.match(integrationSnapshot(root).discoveryWarning, /Could not read/);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it('offers reviewed sources and declares the requested extensions and their hook boundaries', () => {
+        const root = mkdtempSync(join(tmpdir(), 'canvas-community-'));
+        try {
+            mkdirSync(join(root, '.specify'), { recursive: true });
+            mkdirSync(join(root, '.venv', process.platform === 'win32' ? 'Scripts' : 'bin'), { recursive: true });
+            writeFileSync(join(root, '.venv', process.platform === 'win32' ? 'Scripts/specify.exe' : 'bin/specify'), '');
+            writeFileSync(join(root, '.specify', 'integration.json'), '{"default_integration":"copilot"}');
+            const info = integrationSnapshot(root);
+            for (const [id, phase] of [['figma-starter', 'Before Specify'], ['fix-findings', 'After Implement'],
+                ['diagram', 'After Tasks'], ['worktrees', 'After Specify']]) {
+                const candidate = info.catalog.find(item => item.id === id);
+                assert.equal(candidate.setupAvailable, true);
+                assert.ok(candidate.declaredHooks.includes(phase));
+                const preview = createEcosystem({}).preview(root, id);
+                assert.match(preview.changes, /SHA-256/);
+            }
+            assert.equal(info.catalog.find(item => item.id === 'figma').area, 'Design');
+            assert.match(createEcosystem({}).preview(root, 'worktrees').changes, /post-install Bash script/);
         } finally {
             rmSync(root, { recursive: true, force: true });
         }
@@ -2471,6 +2522,8 @@ describe('review notes', () => {
             assert.equal((await post('/api/review', { ...input, version: 'stale' })).status, 400);
             assert.equal((await post('/api/review', { ...input, doc: '../outside' })).status, 400);
             assert.equal((await post('/api/review', input)).status, 200);
+            assert.match(sent.at(-1), /Clarify the scope/);
+            assert.match(sent.at(-1), /Apply only this saved note/);
             let current = JSON.parse(readFileSync(file, 'utf8'));
             assert.deepEqual(current.history, record.history);
             assert.deepEqual(current.custom, record.custom);
@@ -2506,7 +2559,11 @@ describe('review notes', () => {
         let resolveSend;
         let started;
         const sending = new Promise(resolve => { started = resolve; });
-        const board = await createSpecServer({ root, send: () => { started(); return new Promise(resolve => { resolveSend = resolve; }); } });
+        const board = await createSpecServer({ root, send: prompt => {
+            if (prompt.includes('Apply only this saved note')) return true;
+            started();
+            return new Promise(resolve => { resolveSend = resolve; });
+        } });
         const post = (path, body) => call(board, path, { method: 'POST', headers: { 'x-speckit-token': board.token }, body });
         try {
             const refinement = post('/api/refine', { spec: '001-review', doc: 'spec' });
@@ -2520,6 +2577,214 @@ describe('review notes', () => {
         } finally {
             await board.close();
         }
+    });
+
+    describe('canvas execution choices', () => {
+        it('hands off custom phases without tracking or changing the parent feature', async t => {
+            const root = mkdtempSync(join(tmpdir(), 'canvas-custom-session-'));
+            const spec = 'specs/001-custom';
+            mkdirSync(join(root, spec), { recursive: true });
+            mkdirSync(join(root, '.vscode'));
+            writeFileSync(join(root, '.vscode', 'settings.json'), JSON.stringify({
+                'speckit.customWorkflows': [{ name: 'demo', steps: [
+                    { name: 'specify', command: 'demo.specify', file: 'spec.md' },
+                    { name: 'design', command: 'demo.design', file: 'design.md' },
+                ] }],
+            }));
+            writeFileSync(join(root, spec, 'spec.md'), '# Custom feature');
+            const context = '{"workflow":"demo","status":"specified","currentStep":"specify","history":[]}';
+            const file = join(root, spec, '.spec-context.json');
+            writeFileSync(file, context);
+            const prompts = [];
+            const board = await createSpecServer({ root, send: async prompt => { prompts.push(prompt); return true; } });
+            t.after(async () => { await board.close(); rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 125 }); });
+            const headers = { 'x-speckit-token': board.token };
+            const result = await call(board, '/api/custom-step', { method: 'POST', headers, body: {
+                expectedRoot: root, spec, step: 'design', sessionTarget: 'new',
+            } });
+            assert.equal(result.status, 200, result.body);
+            assert.match(prompts[0], /isolated Copilot project session/);
+            assert.match(prompts[0], /demo\.design specs\/001-custom/);
+            assert.equal(readFileSync(file, 'utf8'), context);
+            const detail = JSON.parse((await call(board, `/api/spec?id=${spec}`, { headers })).body);
+            assert.equal(detail.customPhases[0].run, null);
+            const auto = await call(board, '/api/run', { method: 'POST', headers, body: {
+                expectedRoot: root, spec, command: 'resume-auto', sessionTarget: 'current',
+            } });
+            assert.equal(auto.status, 400);
+            assert.equal(prompts.length, 1);
+        });
+        it('reviews pinned extension support, distinguishes update handoffs, and preserves config on removal', async t => {
+            const root = mkdtempSync(join(tmpdir(), 'canvas-extension-management-'));
+            t.after(() => rmSync(root, { recursive: true, force: true }));
+            const bin = join(root, '.venv', process.platform === 'win32' ? 'Scripts' : 'bin');
+            mkdirSync(bin, { recursive: true });
+            writeFileSync(join(bin, process.platform === 'win32' ? 'specify.exe' : 'specify'), '');
+            writeFileSync(join(bin, process.platform === 'win32' ? 'python.exe' : 'python'), '');
+            writeFileSync(join(root, '.venv', 'pyvenv.cfg'), '');
+            const directory = join(root, '.specify', 'extensions', 'companion');
+            mkdirSync(directory, { recursive: true });
+            writeFileSync(join(root, '.specify', 'integration.json'), '{"integration":"copilot"}');
+            const config = join(directory, 'companion-config.yml');
+            writeFileSync(config, '# Keep my setup\n');
+            const registry = join(root, '.specify', 'extensions', '.registry');
+            writeFileSync(registry, '{"extensions":{"companion":{"version":"0.27.0","enabled":true}}}');
+            const calls = [], prompts = [];
+            const ecosystem = createEcosystem({ execute: async (_file, args) => {
+                calls.push(args);
+                if (args[0] === 'version') return '{"cli_version":"1.4.3"}';
+                if (args[0] === 'extension' && args[1] === 'remove') {
+                    writeFileSync(registry, '{"extensions":{}}');
+                    return '';
+                }
+                if (args[0] === 'extension' && args[1] === 'list') return '[]';
+                assert.fail('Unexpected CLI operation');
+            }, send: async prompt => { prompts.push(prompt); return { sent: true }; } });
+            const catalog = integrationSnapshot(root).catalog;
+            assert.equal(catalog.find(item => item.id === 'companion').version, '0.30.0');
+            assert.equal(catalog.find(item => item.id === 'companion').updateAvailable, true);
+            for (const id of ['deja-vu', 'arch-governance']) {
+                assert.equal(catalog.find(item => item.id === id).setupAvailable, true);
+                assert.match(catalog.find(item => item.id === id).certification, /runtime behavior not yet verified/);
+                const preview = ecosystem.preview(root, id);
+                assert.match(preview.changes, /SHA-256/);
+            }
+            assert.throws(() => ecosystem.preview(root, 'remove:../companion'), /installed extension/);
+            const update = ecosystem.preview(root, 'update:companion');
+            const outcome = await ecosystem.confirmed(root, update.token);
+            assert.match(outcome.outcome, /Update request.*sent/);
+            assert.match(prompts[0], /exactly 0\.30\.0/);
+            assert.match(prompts[0], /upstream transactional extension updater/);
+            assert.equal(JSON.parse(readFileSync(registry, 'utf8')).extensions.companion.version, '0.27.0');
+            const removal = ecosystem.preview(root, 'remove:companion');
+            assert.match(removal.changes, /preserve its config/);
+            assert.match((await ecosystem.confirmed(root, removal.token)).outcome, /Removed companion/);
+            assert.ok(calls.some(args => args.join(' ') === 'extension remove companion --keep-config --force'));
+            assert.equal(readFileSync(config, 'utf8'), '# Keep my setup\n');
+            await assert.rejects(ecosystem.confirmed(root, removal.token), /review|again/i);
+        });
+        it('offers a verified removal handoff without a repository-local CLI', async t => {
+            const root = mkdtempSync(join(tmpdir(), 'canvas-global-removal-'));
+            mkdirSync(join(root, '.specify', 'extensions'), { recursive: true });
+            const registry = join(root, '.specify', 'extensions', '.registry');
+            writeFileSync(registry, '{"extensions":{"example":{"version":"1.0.0","enabled":true}}}');
+            t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 125 }));
+            const sent = [];
+            const ecosystem = createEcosystem({ send: async prompt => { sent.push(prompt); return { sent: true }; } });
+            const review = ecosystem.preview(root, 'remove:example');
+            assert.match(review.changes, /does not confirm removal/);
+            assert.match((await ecosystem.confirmed(root, review.token)).outcome, /Removal request.*sent/);
+            assert.match(sent[0], /preserved/);
+            assert.match(sent[0], /command exit code/);
+            assert.ok(JSON.parse(readFileSync(registry, 'utf8')).extensions.example);
+            const changed = ecosystem.preview(root, 'remove:example');
+            writeFileSync(registry, '{"extensions":{"example":{"version":"2.0.0","enabled":true}}}');
+            await assert.rejects(ecosystem.confirmed(root, changed.token), /changed/);
+        });
+        it('offers only newer reviewed updates without requiring a local CLI', async t => {
+            const root = mkdtempSync(join(tmpdir(), 'canvas-update-handoff-'));
+            mkdirSync(join(root, '.specify', 'extensions'), { recursive: true });
+            const registry = join(root, '.specify', 'extensions', '.registry');
+            t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 125 }));
+            const setVersion = version => writeFileSync(registry, JSON.stringify({ extensions: { companion: { version } } }));
+            const sent = [];
+            const ecosystem = createEcosystem({ send: async prompt => { sent.push(prompt); return { sent: true }; } });
+            setVersion('0.28.0');
+            assert.equal(integrationSnapshot(root).catalog.find(item => item.id === 'companion').updateAvailable, true);
+            const review = ecosystem.preview(root, 'update:companion');
+            assert.match(review.changes, /sends a request to chat/);
+            assert.match((await ecosystem.confirmed(root, review.token)).outcome, /request.*sent/i);
+            assert.match(sent[0], /working Spec Kit CLI/);
+            assert.equal(JSON.parse(readFileSync(registry, 'utf8')).extensions.companion.version, '0.28.0');
+            for (const version of ['0.30.0', '0.31.0', 'unknown', '0.29.0-rc.1']) {
+                setVersion(version);
+                assert.equal(integrationSnapshot(root).catalog.find(item => item.id === 'companion').updateAvailable, false);
+                assert.throws(() => ecosystem.preview(root, 'update:companion'), /newer reviewed/);
+            }
+            setVersion('0.28.0');
+            const stale = ecosystem.preview(root, 'update:companion');
+            setVersion('0.29.0');
+            await assert.rejects(ecosystem.confirmed(root, stale.token), /changed/);
+        });
+        it('reports an uncertain removal if verification fails after the CLI has run', async t => {
+            const root = mkdtempSync(join(tmpdir(), 'canvas-removal-uncertain-'));
+            const bin = join(root, '.venv', process.platform === 'win32' ? 'Scripts' : 'bin');
+            mkdirSync(bin, { recursive: true });
+            writeFileSync(join(bin, process.platform === 'win32' ? 'specify.exe' : 'specify'), '');
+            mkdirSync(join(root, '.specify', 'extensions'), { recursive: true });
+            writeFileSync(join(root, '.specify', 'integration.json'), '{"integration":"copilot"}');
+            const registry = join(root, '.specify', 'extensions', '.registry');
+            writeFileSync(registry, '{"extensions":{"example":{"version":"1.0.0"}}}');
+            t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 125 }));
+            const calls = [];
+            const ecosystem = createEcosystem({ execute: async (_file, args) => {
+                calls.push(args);
+                if (args[0] === 'version') return '{"cli_version":"1.4.3"}';
+                if (args[1] === 'remove') { writeFileSync(registry, '{"extensions":{}}'); return ''; }
+                throw new Error('Inventory unavailable');
+            } });
+            const review = ecosystem.preview(root, 'remove:example');
+            await assert.rejects(ecosystem.confirmed(root, review.token), /outcome is uncertain.*Inventory unavailable.*before retrying/);
+            assert.equal(calls.filter(args => args[1] === 'remove').length, 1);
+        });
+        it('hands phases to isolated sessions without recording a parent run and resumes auto without minting a spec', async t => {
+            const root = mkdtempSync(join(tmpdir(), 'canvas-session-choice-'));
+            const spec = 'specs/001-session';
+            mkdirSync(join(root, spec), { recursive: true });
+            mkdirSync(join(root, '.specify', 'extensions', 'companion'), { recursive: true });
+            writeFileSync(join(root, spec, 'spec.md'), '# Session\n\nAn existing specification.');
+            const record = { status: 'specified', currentStep: 'specify', history: [], decisions: ['Keep the contract.'] };
+            const file = join(root, spec, '.spec-context.json');
+            writeFileSync(file, JSON.stringify(record));
+            const prompts = [];
+            const board = await createSpecServer({ root, send: async prompt => { prompts.push(prompt); return true; } });
+            t.after(async () => { await board.close(); rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 125 }); });
+            const post = (path, body) => call(board, path, { method: 'POST',
+                headers: { 'x-speckit-token': board.token }, body: { expectedRoot: root, spec, ...body } });
+            assert.equal((await post('/api/run', { command: 'plan', sessionTarget: 'invalid' })).status, 400);
+            assert.equal(prompts.length, 0);
+            const handoff = await post('/api/run', { command: 'plan', sessionTarget: 'new' });
+            assert.equal(handoff.status, 200);
+            assert.equal(JSON.parse(handoff.body).instructionsFile, null);
+            assert.match(prompts.at(-1), /timing in the child when execution actually begins/);
+            assert.match(prompts.at(-1), /workspace_type "worktree"/);
+            assert.match(prompts.at(-1), /Reuse a verified active owner/);
+            assert.match(prompts.at(-1), /Do not execute the phase in the parent checkout/);
+            assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), record);
+            assert.equal((await post('/api/run', { command: 'resume-auto', sessionTarget: 'current' })).status, 200);
+            assert.match(prompts.at(-1), /^\/speckit\.companion\.resume specs\/001-session/);
+            assert.match(prompts.at(-1), /Do not invoke the fresh-spec auto entry point/);
+            assert.match(prompts.at(-1), /mandatory approvals/);
+            assert.equal((await post('/api/specify', { description: 'A new scoped feature.', workflow: 'auto', sessionTarget: 'new' })).status, 200);
+            assert.match(prompts.at(-1), /this new specification request/);
+            assert.match(prompts.at(-1), /speckit\.companion\.auto/);
+            assert.equal(board.snapshot.specs.length, 1);
+            assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), record);
+        });
+
+        it('retains a pending anchored note when delivery throws after the durable save', async t => {
+            const root = mkdtempSync(join(tmpdir(), 'canvas-note-delivery-'));
+            const spec = 'specs/001-note';
+            mkdirSync(join(root, spec), { recursive: true });
+            writeFileSync(join(root, spec, 'spec.md'), '# Notes\n\nThe commented requirement.\n');
+            writeFileSync(join(root, spec, '.spec-context.json'), '{"status":"specified","currentStep":"specify","history":[]}');
+            const board = await createSpecServer({ root, send: async () => { throw new Error('Delivery unavailable'); } });
+            t.after(async () => { await board.close(); rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 125 }); });
+            const headers = { 'x-speckit-token': board.token };
+            const detail = JSON.parse((await call(board, `/api/spec?id=${spec}`, { headers })).body);
+            const response = await call(board, '/api/review', { method: 'POST', headers, body: {
+                expectedRoot: root, spec, doc: 'spec', action: 'add', line: 3,
+                version: detail.documents[0].version, comment: 'Clarify this exact requirement.',
+            } });
+            assert.equal(response.status, 200, response.body);
+            const result = JSON.parse(response.body);
+            assert.equal(result.saved, true);
+            assert.equal(result.sent, false);
+            assert.match(result.warning, /saved and pending.*Delivery unavailable/);
+            const record = JSON.parse(readFileSync(join(root, spec, '.spec-context.json'), 'utf8'));
+            assert.equal(record.reviewComments[0].status, 'pending');
+            assert.equal(record.reviewComments[0].anchor.line, 3);
+        });
     });
 
     it('keeps review notes on closed specs read-only', async () => {

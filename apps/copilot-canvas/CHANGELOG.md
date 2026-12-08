@@ -7,13 +7,13 @@ Changes to the **Copilot app canvas** are listed here. It is versioned on its ow
 ### Added
 
 - **Converge from the board.** Check an implemented or completed spec against its code. <!-- area: copilot-app -->
-- **Run commands with the right context.** Clarify a spec, check a plan, or analyze tasks, and give **Plan**, **Tasks**, and **Implement** scoped, accepted decisions.
-- **See and review evidence in tabs.** Preview artifacts, see review status, generate missing evidence, and compare the exact revisions you choose to keep.
-- **Build workflows and configure extensions.** Edit nodes and hooks, inspect package catalogs, review installs, and configure compatible extensions from **Integrations**.
+- **Run commands with the right context.** Choose isolated phase execution, resume existing specs autonomously, and send saved notes as targeted edits.
+- **See and review evidence in tabs.** Preview artifacts, inspect ordered hook outputs, create or update diagrams and wireframes, and compare reviewed revisions.
+- **Build workflows and manage extensions.** Search integrations, review discovered packages, switch hooks, and configure supported settings directly.
 - **Preview delivery before creating issues.** Check the destination repository, tasks and delivery owner before sending a GitHub issue request.
 - **Carry product ideas into delivery.** Triage bugs and ideas in Companion, derive epics from plans, and review updates before applying them to existing work.
 - **Prepare recurring routines.** Draft schedules and Cloud Autonomy Pack blueprints for commands, agents, Actions, and Copilot Automations before reviewing setup in chat.
-- **Track autonomous delivery per work item.** Start policy-governed gated or unattended sessions, view issue and PR status, and recover expired sessions from the board.
+- **Coordinate dependent specifications.** Select specs, follow their pipelines, configure reviewed policies and dependencies, and request sessions, validation, approvals, or recovery.
 - **See and promote multichannel decisions.** Inspect local and cross-branch cloud gates, reconcile status from GitHub, and propose accepted decisions for ADR promotion.
 
 ### Fixed

@@ -17,10 +17,11 @@
             <p class="brand-sub" id="repo-line">Loading specs…</p>
         </div>
         <span class="live" id="live" data-state="connecting"><span class="live-dot" aria-hidden="true"></span><span id="live-label">Connecting</span></span>
+        <button class="btn btn-quiet" id="coordinator-launch-toggle" type="button" aria-expanded="false" aria-controls="coordinator-panel">Coordinator</button>
+        <button class="btn btn-quiet" id="specs-return" type="button">Specifications</button>
         <button class="btn btn-quiet" type="button" data-report-kind="bugs" aria-expanded="false" aria-controls="reports-panel">Bugs</button>
         <button class="btn btn-quiet" type="button" data-report-kind="ideas" aria-expanded="false" aria-controls="reports-panel">Ideas</button>
         <button class="btn btn-quiet" id="business-plan-toggle" type="button" aria-expanded="false" aria-controls="business-plan-panel">Business Plans</button>
-        <button class="btn btn-quiet" id="new-spec-toggle" type="button" aria-expanded="false" aria-controls="new-spec">New</button>
         <button class="btn btn-quiet" id="decisions-toggle" type="button" title="Needs your decision" aria-expanded="false" aria-controls="decisions-panel">Decisions</button>
         <button class="btn btn-icon" id="refresh" type="button" title="Re-read every spec folder" aria-label="Refresh">
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13.25 8a5.25 5.25 0 1 1-1.54-3.71M13.25 2.25v3h-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -30,9 +31,9 @@
                 <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="13" cy="8" r="1.25"/></svg>
             </summary>
             <div class="board-tools-list">
-                <button class="btn btn-quiet" id="specs-return" type="button" hidden>Back to specs</button>
-                <button class="btn btn-quiet" id="project-toggle" type="button" aria-expanded="false" aria-controls="project-panel">Project files</button>
+                <button class="btn btn-quiet" id="coordinator-toggle" type="button" aria-expanded="false" aria-controls="coordinator-panel">Coordinator settings</button>
                 <button class="btn btn-quiet" id="workflow-toggle" type="button" aria-expanded="false" aria-controls="workflow-panel">Workflow Builder</button>
+                <button class="btn btn-quiet" id="project-toggle" type="button" aria-expanded="false" aria-controls="project-panel">Project files</button>
                 <button class="btn btn-quiet" id="settings-toggle" type="button" aria-expanded="false" aria-controls="settings-panel">Settings</button>
                 <button class="btn btn-quiet" id="linked-work-toggle" type="button" aria-expanded="false" aria-controls="linked-work-panel">Product work</button>
                 <button class="btn btn-quiet" id="routines-toggle" type="button" aria-expanded="false" aria-controls="routines-panel">Routines</button>
@@ -90,6 +91,12 @@
                 <input class="search" id="new-bp-title" type="text" maxlength="160" placeholder="Q3 Self-Serve Expansion" disabled>
             </div>
         </div>
+        <label id="new-spec-session-row">Specification and auto session
+            <select class="search" id="new-spec-session">
+                <option value="current">Current session</option>
+                <option value="new">New isolated session</option>
+            </select>
+        </label>
         <label for="new-spec-text" id="new-entry-text-label">Description</label>
         <textarea id="new-spec-text" rows="2" aria-describedby="new-entry-help" required></textarea>
         <p class="new-spec-hint" id="new-entry-help"></p>
@@ -173,11 +180,13 @@
     <section id="linked-work-panel" class="ecosystem-page" aria-label="Product work" hidden></section>
     <section id="routines-panel" class="ecosystem-page" aria-label="Routines" hidden></section>
     <section id="decisions-panel" class="ecosystem-page" aria-labelledby="decisions-heading" hidden></section>
+    <section id="coordinator-panel" class="ecosystem-page" aria-label="Multi-spec coordinator" hidden></section>
     <section id="workflow-panel" class="workflow-panel" aria-label="Workflow Builder" hidden>
         <nav class="ecosystem-actions" aria-label="Workflow Builder views">
             <button class="btn btn-quiet" type="button" id="workflow-graph-view" aria-pressed="true">Pipeline</button>
             <button class="btn btn-quiet" type="button" id="workflow-integrations-view" aria-pressed="false">Integrations</button>
         </nav>
+        <div id="workflow-hooks"></div>
         <iframe id="workflow-frame" title="Workflow Builder"></iframe>
         <section id="integrations-panel" class="ecosystem-panel" aria-label="Spec Kit integrations" hidden></section>
     </section>
@@ -232,6 +241,7 @@
     <div class="layout" id="layout" data-view="board">
         <aside class="board" aria-label="Specs">
             <div class="board-tools">
+                <button class="btn btn-quiet" id="new-spec-toggle" type="button" aria-expanded="false" aria-controls="new-spec">New</button>
                 <input class="search" id="search" type="search" placeholder="Search by name or number" aria-label="Search specs" autocomplete="off">
                 <label class="sr-only" for="spec-sort">Sort specs</label>
                 <select class="search" id="spec-sort">

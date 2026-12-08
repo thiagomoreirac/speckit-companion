@@ -192,6 +192,7 @@ describe('board page', { concurrency: false }, async () => {
         try {
             await view.goto(board.url);
             const more = view.locator('#board-tools-toggle');
+            const coordinatorSettings = view.locator('#coordinator-toggle');
             const project = view.locator('#project-toggle');
             const bugs = view.getByRole('button', { name: 'Bugs', exact: true });
             const ideas = view.getByRole('button', { name: 'Ideas', exact: true });
@@ -203,8 +204,8 @@ describe('board page', { concurrency: false }, async () => {
             const bounds = await view.locator('.board-tools-list').boundingBox();
             assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320);
             await more.press('Tab');
-            assert.equal(await project.evaluate(button => button === document.activeElement), true);
-            await project.press('Escape');
+            assert.equal(await coordinatorSettings.evaluate(button => button === document.activeElement), true);
+            await coordinatorSettings.press('Escape');
             assert.equal(await project.isVisible(), false);
             assert.equal(await more.evaluate(button => button === document.activeElement), true);
             await more.click();
@@ -467,6 +468,7 @@ describe('board page', { concurrency: false }, async () => {
             writeFileSync(join(skillDir, 'SKILL.md'), '# Idea');
             writeFileSync(join(project, '.specify', 'extensions', '.registry'),
                 JSON.stringify({ extensions: { prespec: { version: '0.4.0', registered_skills: [skill] } } }));
+            await view.click('#specs-return');
             await view.click('#new-spec-toggle');
             await view.locator('#new-report-status:has-text("This Copilot chat")').waitFor();
             assert.equal(await view.locator('#report-slug').isVisible(), false);
@@ -1483,6 +1485,89 @@ describe('board page', { concurrency: false }, async () => {
         }
     });
 
+    it('focuses hook output generation, switches hooks, and offers isolated autonomous resume', async t => {
+        if (skipWithoutChrome(t)) return;
+        const project = temp('canvas-hook-evidence-');
+        const spec = 'specs/001-hook-evidence';
+        const skill = 'speckit-wireframe-generate';
+        mkdirSync(join(project, spec), { recursive: true });
+        mkdirSync(join(project, '.github', 'skills', skill), { recursive: true });
+        mkdirSync(join(project, '.specify', 'extensions', 'wireframe', 'commands'), { recursive: true });
+        cpSync(join(REPO, 'apps', 'speckit-extension'), join(project, '.specify', 'extensions', 'companion'), { recursive: true });
+        writeFileSync(join(project, spec, 'spec.md'), '# Hook evidence\n\nA fixture-only interface.');
+        const context = '{"workflow":"companion","status":"specified","currentStep":"specify","history":[]}';
+        writeFileSync(join(project, spec, '.spec-context.json'), context);
+        writeFileSync(join(project, '.github', 'skills', skill, 'SKILL.md'), '# Fixture generator');
+        writeFileSync(join(project, '.specify', 'extensions', 'wireframe', 'commands', 'generate.md'), '# Fixture preflight');
+        writeFileSync(join(project, '.specify', 'integration.json'), '{"integration":"copilot"}');
+        writeFileSync(join(project, '.specify', 'extensions', '.registry'), JSON.stringify({
+            extensions: {
+                companion: { version: '0.30.0', enabled: true },
+                wireframe: { version: '0.1.1', enabled: true, registered_skills: [skill] },
+            },
+        }));
+        const hooks = join(project, '.specify', 'extensions.yml');
+        writeFileSync(hooks, 'hooks:\n  after_specify:\n    - extension: wireframe\n      command: speckit.wireframe.generate\n      optional: true\n      enabled: true\n');
+        const prompts = [];
+        const server = await createSpecServer({ root: project, send: async prompt => { prompts.push(prompt); return true; } });
+        const view = await browser.newPage();
+        try {
+            await view.goto(server.url);
+            await view.locator('.tab:has-text("Spec")').click();
+            await view.getByRole('button', { name: /Create svg wireframes/ }).click();
+            await view.getByRole('tab', { name: /Design/ }).waitFor();
+            assert.equal(await view.getByRole('tab', { name: /Design/ }).getAttribute('aria-selected'), 'true');
+            await view.getByLabel('Wireframe theme').selectOption('both');
+            await view.getByRole('button', { name: 'Review SVG wireframes request', exact: true }).click();
+            await view.getByRole('button', { name: 'Send to Copilot', exact: true }).click();
+            await view.getByText('Waiting for Copilot output', { exact: true }).waitFor();
+            assert.match(prompts[0], /mandatory preflight.*approval for exact screens/);
+            assert.equal(existsSync(join(project, spec, 'wireframes')), false);
+            mkdirSync(join(project, spec, 'wireframes'));
+            writeFileSync(join(project, spec, 'wireframes', '01-fixture.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="20"/></svg>');
+            await view.getByRole('button', { name: 'Refresh artifacts', exact: true }).click();
+            await view.getByText('wireframes/01-fixture.svg', { exact: true }).first().waitFor();
+            assert.equal(await view.getByText('Waiting for Copilot output', { exact: true }).count(), 0);
+            const workflowResponse = type => view.waitForResponse(response =>
+                new URL(response.url()).pathname === '/api/workflow' && response.request().method() === 'POST' &&
+                response.request().postDataJSON()?.type === type);
+            await view.click('#board-tools-toggle');
+            const opened = workflowResponse('ready');
+            await view.click('#workflow-toggle');
+            await (await opened).finished();
+            await view.getByText('Installed extension hooks', { exact: true }).click();
+            await view.getByRole('button', { name: 'Disable hook', exact: true }).click();
+            const disabled = workflowResponse('setStockHook');
+            const refreshed = workflowResponse('ready');
+            await view.getByRole('button', { name: 'Save hook', exact: true }).click();
+            const disableResponse = await disabled;
+            assert.equal(disableResponse.status(), 200, await disableResponse.text());
+            await view.getByRole('button', { name: 'Enable hook', exact: true }).waitFor();
+            await (await refreshed).finished();
+            assert.match(readFileSync(hooks, 'utf8'), /enabled: false/);
+            await view.getByRole('button', { name: 'Enable hook', exact: true }).click();
+            const enabled = workflowResponse('setStockHook');
+            const reloaded = workflowResponse('ready');
+            await view.getByRole('button', { name: 'Save hook', exact: true }).click();
+            const enableResponse = await enabled;
+            assert.equal(enableResponse.status(), 200, await enableResponse.text());
+            await view.getByRole('button', { name: 'Disable hook', exact: true }).waitFor();
+            await (await reloaded).finished();
+            assert.match(readFileSync(hooks, 'utf8'), /enabled: true/);
+            await view.getByRole('button', { name: 'Specifications', exact: true }).click();
+            await view.getByLabel('Execution session').selectOption('new');
+            await view.getByRole('button', { name: 'Resume in auto mode', exact: true }).click();
+            await view.locator('button.sent:has-text("Resume in auto mode")').waitFor();
+            assert.match(prompts.at(-1), /isolated Copilot project session/);
+            assert.match(prompts.at(-1), /Do not invoke the fresh-spec auto entry point/);
+            assert.equal(readFileSync(join(project, spec, '.spec-context.json'), 'utf8'), context);
+        } finally {
+            await view.close();
+            await server.close();
+            rmSync(project, { recursive: true, force: true, maxRetries: 8, retryDelay: 125 });
+        }
+    });
+
     it('adds, restores, edits and refines a review note', async (t) => {
         if (skipWithoutChrome(t)) return;
         const reviewRoot = temp('canvas-page-review-');
@@ -1501,6 +1586,9 @@ describe('board page', { concurrency: false }, async () => {
             await reviewPage.getByLabel('Review note').fill('Clarify scope');
             await reviewPage.getByRole('button', { name: 'Save note' }).click();
             await reviewPage.locator('.review-card:has-text("Clarify scope")').waitFor();
+            assert.equal(prompts.length, 1);
+            assert.match(prompts[0], /Apply only this saved note/);
+            assert.match(prompts[0], /Clarify scope/);
             await reviewPage.reload();
             await reviewPage.click('.tab:has-text("Spec")');
             await reviewPage.locator('.review-card:has-text("Clarify scope")').waitFor();
@@ -1508,6 +1596,10 @@ describe('board page', { concurrency: false }, async () => {
             await reviewPage.getByLabel('Review note').fill('Clarify boundaries');
             await reviewPage.getByRole('button', { name: 'Save note' }).click();
             await reviewPage.locator('.review-card:has-text("Clarify boundaries")').waitFor();
+            assert.equal(prompts.length, 2);
+            assert.match(prompts[1], /Apply only this saved note/);
+            assert.match(prompts[1], /Clarify boundaries/);
+            assert.doesNotMatch(prompts[1], /Clarify scope/);
             await reviewPage.getByRole('button', { name: 'Refine 1 note' }).click();
             await reviewPage.locator('.review-card:has-text("Applied")').waitFor();
             assert.match(prompts.at(-1), /Clarify boundaries/);
@@ -1623,8 +1715,12 @@ describe('board page', { concurrency: false }, async () => {
         const view = await browser.newPage({ viewport: { width: 1280, height: 860 }, colorScheme: 'dark' });
         try {
             await view.goto(`${server.url}&theme=light`);
+            assert.equal(await view.locator('header button').first().textContent(), 'Coordinator');
+            assert.equal(await view.getByRole('button', { name: 'Specifications', exact: true }).isVisible(), true);
             await view.click('#board-tools-toggle');
             await view.click('#workflow-toggle');
+            await view.getByText('Installed extension hooks', { exact: true }).click();
+            await view.getByText('No installed extension hook bindings.', { exact: true }).waitFor();
             const frame = view.frameLocator('#workflow-frame');
             await frame.locator('.pb-node-main').first().waitFor();
             await frame.locator('.pb-node-main').first().click();
