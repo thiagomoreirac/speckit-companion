@@ -1,5 +1,5 @@
-export function createSettingsPage({ api, el, root, saved }) {
-    const $ = id => document.getElementById(`settings-${id}`);
+export function createSettingsPage({ api, el, root, saved = () => {}, scope = document, prefix = 'settings', includeField = () => true }) {
+    const $ = id => scope.querySelector(`#${prefix}-${id}`);
     const form = $('form');
     const fields = $('fields');
     const status = $('status');
@@ -16,8 +16,8 @@ export function createSettingsPage({ api, el, root, saved }) {
         fields.disabled = busy || detached;
         save.disabled = busy || detached || !edits.size;
         reload.disabled = busy;
-        terminal.disabled = busy || detached || !current?.terminalAvailable;
-        $('terminal-hint').textContent = terminal.disabled && !busy
+        if (terminal) terminal.disabled = busy || detached || !current?.terminalAvailable;
+        if ($('terminal-hint')) $('terminal-hint').textContent = terminal.disabled && !busy
             ? 'Open Terminal directly in the Copilot session that owns this repository.' : '';
     }
 
@@ -25,13 +25,14 @@ export function createSettingsPage({ api, el, root, saved }) {
         fields.replaceChildren();
         const groups = new Map();
         for (const [index, field] of current.fields.entries()) {
+            if (!includeField(field)) continue;
             if (!groups.has(field.group)) {
-                const group = el('section', { class: 'settings-section', 'aria-labelledby': `setting-group-${index}` },
-                    el('h3', { id: `setting-group-${index}` }, field.group));
+                const group = el('section', { class: 'settings-section', 'aria-labelledby': `${prefix}-group-${index}` },
+                    el('h3', { id: `${prefix}-group-${index}` }, field.group));
                 fields.append(group);
                 groups.set(field.group, group);
             }
-            const id = `setting-${index}`;
+            const id = `${prefix}-setting-${index}`;
             const description = el('div', {},
                 field.readOnly ? el('span', { class: 'setting-label' }, field.label) : el('label', { for: id }, field.label),
                 el('small', { id: `${id}-description` }, field.description),
@@ -127,7 +128,7 @@ export function createSettingsPage({ api, el, root, saved }) {
             if (id === request) { busy = false; controls(); }
         }
     });
-    terminal.addEventListener('click', async () => {
+    terminal?.addEventListener('click', async () => {
         terminal.disabled = true;
         try {
             await api('/api/terminal', {});
@@ -140,7 +141,7 @@ export function createSettingsPage({ api, el, root, saved }) {
     });
     return {
         open() {
-            $('title').focus();
+            $('title')?.focus();
             if (!current || !edits.size) void load();
         },
         rootChanged() {

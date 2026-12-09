@@ -579,7 +579,7 @@ function readLatestBusinessPlanRun(workspaceRoot, graphPath) {
     if (!state || state.workflow_id !== DEFAULT_BUNDLE_ID) continue;
     const inputs = readJsonSafe(path.join(runDir, "inputs.json"));
     const inputGraph = typeof inputs?.graph === "string" ? inputs.graph : void 0;
-    if (graphPath && inputGraph && path.normalize(inputGraph) !== path.normalize(graphPath)) {
+    if (graphPath && (!inputGraph || path.normalize(inputGraph) !== path.normalize(graphPath))) {
       continue;
     }
     const logSteps = parseRunLog(path.join(runDir, "log.jsonl"));
