@@ -80,6 +80,20 @@
         "speckit-companion-on-stop"
       ],
       "installed_at": "2026-12-08T00:57:38.186632+00:00"
+    },
+    "bug": {
+      "version": "1.0.2",
+      "source": "local",
+      "manifest_hash": "sha256:00ec851a8e57713e9d65401e4c7fa5b4fa4a689decacb0b654ba5411c653b647",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {},
+      "registered_skills": [
+        "speckit-bug-assess",
+        "speckit-bug-fix",
+        "speckit-bug-test"
+      ],
+      "installed_at": "2026-12-10T19:38:59.636766+00:00"
     }
   }
 }

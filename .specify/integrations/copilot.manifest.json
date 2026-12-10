@@ -13,7 +13,7 @@
     ".github/skills/speckit-specify/SKILL.md": "ca99f32ee6b2ae9b0ff066e3be7f73ca3c289c290ed8f2b63d7f40bcf9c597d4",
     ".github/skills/speckit-tasks/SKILL.md": "afaf29f1736bad18b1795f2cd9facd75c27cedd0d4fa6d02fe3e0191f57d6743",
     ".specify/events.py": "af8e5daa02a87c4d49118ebcf45e76a5a6094e968074ded52aac7c475fa7c3e6",
-    ".github/hooks/speckit.json": "00dd8f64f750c2a9fbd2bd1ac5fcc0aa8f2a5aa96e6372367f0a8afd6dbf1e08"
+    ".github/hooks/speckit.json": "6bc325431cc68ffad3cdd6f11781dd435c3fbc8e66d7b9fe563626365c2a04d2"
   },
   "ownership_modes": {
     ".specify/events.py": "shared",

@@ -34,6 +34,7 @@ import { deliveryLedgerForSnapshot, deliveryRecoveryPrompt, listDeliveryLedger, 
 import { readAutonomyPolicy, resolveAutonomyRequest } from './autonomy-policy.mjs';
 import { coordinatorInventory, coordinatorSnapshot, coordinatorGraph, saveCoordinatorConfiguration, requestCoordinator, claimCoordinator, changeCoordinatorScope, reconcileCoordinator, repinCoordinator, coordinatorPrompt } from './coordinator.mjs';
 import { orchestrationCapabilities, orchestrationProviders } from './orchestration.mjs';
+import { inspectCopilotBmad, inspectCopilotBmadSync } from './bmad-copilot.mjs';
 import { acknowledgeInitiativeDecision, answerInitiativeDecision, beginInitiativeDecision, claimInitiative, createInitiative, getInitiative, getInitiativeHistory, initiativePrompt, listInitiatives, publishInitiativeDecision, publishSetupDecision, queueDispatch, reauthorizeSetupDispatch, reconcileInitiativeDecision, recordInitiativeAllocation, recordInitiativeDecisionDelivery, recoverInitiativeAllocation, referenceInitiativeArtifact, reopenInitiative, retireStaleInitiativeDecision, retryDispatch, updateDispatch, updateInitiative } from './initiatives.mjs';
 import { proposeInitiativeTeam, readInitiativeArtifact, readInitiativeEvidence, reconcileTeamInstruction, recordTeamInstructionDelivery, updateInitiativeTeam, validateTeamInstructionTarget } from './initiatives.mjs';
 import { cloudGateInbox, decisionReconcilePrompt } from './cloud-gates.mjs';
@@ -111,7 +112,7 @@ function tokenMatches(given, expected) {
  * `send(prompt)` puts a prompt into the agent chat; it resolves to false when there is no session (dev mode).
  * `checkoutWriter` (null for none) is the context writer outside the workspace; `quietMs`, `ceilingMs` and the clock `now` bound a sent step with no word from the session.
  */
-export async function createSpecServer({ root, workingDirectory = root, sessionId = null, instanceId = null, manual = false, bound = null, coordinatedSessions = [], saveCoordinatedSessions, dedicatedWork, discoverChildren, canCreateManagedSession, createManagedSession, childPollMs = 0, specDirs, saveRoot, clearRoot, linkedDraft, readSortMode, saveSortMode, discoverWorktrees = listWorktrees, browseFolder = pickFolder, openTerminal, send = async () => false, log = () => {}, checkoutWriter, quietMs = QUIET_MS, ceilingMs = CEILING_MS, now = Date.now }) {
+export async function createSpecServer({ root, workingDirectory = root, sessionId = null, instanceId = null, manual = false, bound = null, coordinatedSessions = [], saveCoordinatedSessions, dedicatedWork, discoverChildren, canCreateManagedSession, createManagedSession, childPollMs = 0, specDirs, saveRoot, clearRoot, linkedDraft, readSortMode, saveSortMode, discoverWorktrees = listWorktrees, browseFolder = pickFolder, openTerminal, send = async () => false, log = () => {}, checkoutWriter, quietMs = QUIET_MS, ceilingMs = CEILING_MS, now = Date.now, inspectCopilot = inspectCopilotBmad }) {
     const canonical = directory => {
         try {
             return realpathSync.native(directory);
@@ -1084,7 +1085,9 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         }
         if (action === 'provider-capability') {
             if (input.confirmed !== true) throw new Error('Review and confirm the provider capability before requesting it.');
-            const provider = orchestrationProviders(state.root).find(item => item.provider === row.provider);
+            const copilot = input.scope === 'user' && input.path?.startsWith('.copilot/installed-plugins/bmad/')
+                ? inspectCopilotBmadSync(state.root) : undefined;
+            const provider = orchestrationProviders(state.root, { copilot }).find(item => item.provider === row.provider);
             if (!provider?.capabilities.some(item => item.id === input.capabilityId && item.scope === input.scope &&
                 item.path === input.path && item.revision === input.capabilityRevision)) {
                 throw Object.assign(new Error('The provider capability changed or is unavailable. Refresh before requesting work.'), { status: 409 });
@@ -1631,7 +1634,13 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         const { pathname } = url;
 
         if (req.method === 'GET' && pathname === '/api/snapshot') return sendJson(res, 200, snapshot());
-        if (req.method === 'GET' && pathname === '/api/orchestration/providers') return sendJson(res, 200, { root: state.root, providers: orchestrationProviders(state.root) });
+        if (req.method === 'GET' && pathname === '/api/orchestration/providers') {
+            const root = state.root;
+            const copilot = await inspectCopilot(root);
+            const providers = orchestrationProviders(root, { copilot });
+            return sendJson(res, 200, { root, providers: providers.map(provider =>
+                provider.provider === 'bmad' ? { ...provider, copilot } : provider) });
+        }
         if (req.method === 'GET' && pathname === '/api/orchestration/capabilities') {
             return sendJson(res, 200, orchestrationCapabilities(state.root, businessPlanHost.summary(state.root), initiativeSpecKit()));
         }
@@ -2455,8 +2464,12 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         changeCoordinatorScope: input => changeCoordinatorScope(state.root, input, coordinatorInventory(state.root, state.snapshot.specs)),
         getInitiative: id => ({ root: state.root, initiative: getInitiative(state.root, id) }),
         getInitiativeHistory: (id, archive) => ({ root: state.root, archive: getInitiativeHistory(state.root, id, archive) }),
-        getOrchestrationCapabilities: () => {
-            return { ...orchestrationCapabilities(state.root, businessPlanHost.summary(state.root), initiativeSpecKit()), providers: orchestrationProviders(state.root) };
+        getOrchestrationCapabilities: async () => {
+            const root = state.root;
+            const copilot = await inspectCopilot(root);
+            if (state.root !== root) throw new Error('The selected project changed during provider inspection.');
+            return { ...orchestrationCapabilities(root, businessPlanHost.summary(root), initiativeSpecKit()),
+                providers: orchestrationProviders(root, { copilot }).map(provider => provider.provider === 'bmad' ? { ...provider, copilot } : provider) };
         },
         claimInitiative: (input, runtimeId) => claimInitiative(state.root, input, runtimeId),
         recoverInitiativeAllocation: (input, runtimeId) => recoverInitiativeAllocation(state.root, input, runtimeId),

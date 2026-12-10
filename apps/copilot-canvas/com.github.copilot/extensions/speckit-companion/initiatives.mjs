@@ -2,6 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { boardRecord, boardRecords, fieldText, MAX_BOARD_RECORD_BYTES, saveBoardRecord } from './board-records.mjs';
 import { orchestrationProviders } from './orchestration.mjs';
+import { inspectCopilotBmadSync } from './bmad-copilot.mjs';
 import { digest, projectPath } from './vendor/work-evidence.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -62,7 +63,9 @@ function memberKey(value) {
 function detectedMember(root, row, identity) {
     const key = memberKey(identity);
     if (identity.provider !== row.provider) throw new Error('The member belongs to a different provider.');
-    const provider = orchestrationProviders(root).find(item => item.provider === row.provider);
+    const copilot = identity.scope === 'user' && identity.modulePath.startsWith('.copilot/installed-plugins/bmad/')
+        ? inspectCopilotBmadSync(root) : undefined;
+    const provider = orchestrationProviders(root, { copilot }).find(item => item.provider === row.provider);
     const matches = (provider?.modules ?? []).flatMap(module => module.agents ?? [])
         .filter(agent => memberKey(agent.identity) === key);
     if (matches.length !== 1 || !matches[0].available) throw conflict('This member is unavailable or ambiguous. Refresh the provider before continuing.');
@@ -443,11 +446,15 @@ export function readInitiativeArtifact(root, id, path) {
 export function createInitiative(root, input) {
     const provider = fieldText(input.provider, 'provider', 120);
     if (!capabilityId.test(provider)) throw new Error('Invalid provider identifier.');
+    if (input.setupKind !== undefined && (input.setupKind !== 'bmad-copilot' || provider !== 'bmad')) {
+        throw new Error('Invalid provider setup request.');
+    }
     const id = randomUUID();
     return saveBoardRecord(root, 'initiatives', id, {
         title: fieldText(input.title, 'initiative title', 160),
         goal: fieldText(input.goal, 'initiative goal', 4000),
         provider, state: 'requested', ...(input.teamWorkspace === true ? { teamWorkspace: true } : {}),
+        ...(input.setupKind ? { setupKind: input.setupKind } : {}),
         ...(input.managedAllocation ? { allocation: { kind: 'managed', status: 'requested',
             ...(input.allocationProofHash ? { proofHash: input.allocationProofHash } : {}) } } : {}),
         route: [], dispatches: [], decisions: [], artifacts: [], history: [event('created')],
@@ -548,7 +555,7 @@ export function reopenInitiative(root, input, runtimeId) {
     return save(root, row, { state: 'running' }, event('reopened', { reason: 'Completion evidence, artifacts or decisions are stale.' }));
 }
 
-export function queueDispatch(root, input, runtimeId) {
+export function queueDispatch(root, input, runtimeId, inspect = inspectCopilotBmadSync) {
     const row = owner(root, input, runtimeId);
     if (row.state !== 'running') throw new Error('Resume the initiative before queuing work.');
     if ((row.decisions ?? []).some(item => !item.dispatchId && unresolved(item))) throw new Error('An initiative decision or approval must be resolved before queuing work.');
@@ -563,7 +570,7 @@ export function queueDispatch(root, input, runtimeId) {
     const stage = category === 'setup' ? fieldText(input.stage, 'setup stage', 160) : '';
     const setupDecisionId = category === 'setup' ? input.setupDecisionId : undefined;
     if (category === 'setup') {
-        assertSetupAuthorization(root, row, { capability, stage, summary: input.summary, setupDecisionId });
+        assertSetupAuthorization(root, row, { capability, stage, summary: input.summary, setupDecisionId }, true, inspect);
         if (row.dispatches.some(item => item.setupDecisionId === setupDecisionId)) throw conflict('This setup approval already has a dispatch. Reconcile or retry that dispatch instead.');
         if (row.dispatches.some(item => item.category === 'setup' && item.capability === capability && item.stage === stage)) {
             throw conflict('This setup stage already has a dispatch. Reconcile or retry it instead.');
@@ -593,7 +600,7 @@ export function queueDispatch(root, input, runtimeId) {
     return save(root, row, { dispatches: [...row.dispatches, dispatch] }, event('dispatch-queued', { dispatchId: dispatch.id }));
 }
 
-export function retryDispatch(root, input, runtimeId) {
+export function retryDispatch(root, input, runtimeId, inspect = inspectCopilotBmadSync) {
     const row = owner(root, input, runtimeId);
     if (row.state !== 'running') throw new Error('Resume the initiative before retrying work.');
     const previous = row.dispatches.find(item => item.id === input.dispatchId);
@@ -602,7 +609,7 @@ export function retryDispatch(root, input, runtimeId) {
         throw new Error('Stale setup evidence must be reconciled against the current installation; do not rerun the setup command. Queue a separately reviewed verification stage if needed.');
     }
     if (!previous || (previous.state !== 'failed' && !stale) || previous.replacedBy) throw new Error('Only a reconciled failed dispatch or stale verification can be retried.');
-    if (previous.category === 'setup') assertSetupAuthorization(root, row, previous);
+    if (previous.category === 'setup') assertSetupAuthorization(root, row, previous, true, inspect);
     if (previous.member) assertTeamAuthorization(root, row, previous);
     if (!stale && previous.session && !previous.reconciliation) throw new Error('Reconcile the assigned session before retrying this failed dispatch.');
     if (previous.reconciliation) {
@@ -626,11 +633,13 @@ export function retryDispatch(root, input, runtimeId) {
     return save(root, row, { dispatches: [...dispatches, next] }, event('dispatch-retried', { dispatchId: next.id, retryOf: previous.id }));
 }
 
-export function updateDispatch(root, input, runtimeId) {
+export function updateDispatch(root, input, runtimeId, inspect = inspectCopilotBmadSync) {
     const row = owner(root, input, runtimeId);
     const current = row.dispatches.find(item => item.id === input.dispatchId);
     if (!current) throw new Error('Unknown dispatch.');
-    if (current.category === 'setup' && ['allocated', 'running', 'verified'].includes(input.state)) assertSetupAuthorization(root, row, current);
+    if (current.category === 'setup' && ['allocated', 'running', 'verified'].includes(input.state)) {
+        assertSetupAuthorization(root, row, current, input.state !== 'verified', inspect);
+    }
     if (current.member && ['allocated', 'running'].includes(input.state)) assertTeamAuthorization(root, row, current);
     if (['allocated', 'running', 'verified'].includes(input.state) &&
         (row.decisions ?? []).some(item => affectsDispatch(row, item, current.id) && unresolved(item))) {
@@ -715,7 +724,7 @@ export function publishInitiativeDecision(root, input, runtimeId) {
     return publishDecision(root, input, runtimeId);
 }
 
-export function publishSetupDecision(root, input, runtimeId) {
+export function publishSetupDecision(root, input, runtimeId, inspect = inspectCopilotBmadSync) {
     const capability = fieldText(input.capability, 'capability', 120);
     if (!capabilityId.test(capability)) throw new Error('Invalid capability identifier.');
     const stage = fieldText(input.stage, 'setup stage', 160);
@@ -726,6 +735,8 @@ export function publishSetupDecision(root, input, runtimeId) {
     if (!Array.isArray(input.affected) || !input.affected.length || input.affected.length > 20) throw new Error('List one to twenty affected paths or locations.');
     const affected = input.affected.map(path => fieldText(path, 'affected location', 1000));
     const setup = { capability, stage, summary, scope, command, effects, affected };
+    const row = owner(root, input, runtimeId);
+    if (row.setupKind === 'bmad-copilot') assertCopilotSetupPlan(root, setup, inspect);
     const context = `Stage: ${stage}\nCapability: ${capability}\nScope: ${scope}\nAction: ${summary}\nCommand: ${command}\nAffected locations:\n${affected.map(path => `- ${path}`).join('\n')}\nExpected side effects: ${effects}\nOnly listed source files are tracked for changes. The coordinator must recheck all other inputs and obtain any native permissions before execution.`;
     return publishDecision(root, { ...input, dispatchId: null, question: `Approve setup stage: ${stage}?`, context, options: [
         { value: 'approve', label: 'Approve this stage', description: 'Permit the coordinator to request this exact stage, subject to native permissions.' },
@@ -733,7 +744,17 @@ export function publishSetupDecision(root, input, runtimeId) {
     ] }, runtimeId, setup);
 }
 
-function assertSetupAuthorization(root, row, dispatch) {
+function assertCopilotSetupPlan(root, setup, inspect) {
+    const plan = inspect(root).plan;
+    if (!plan || !['action', 'project-setup'].includes(plan.state) ||
+        setup.capability !== 'bmad' || setup.stage !== plan.stage || setup.command !== plan.command ||
+        setup.scope !== plan.scope || (plan.state === 'action' && (setup.effects !== plan.effects ||
+        JSON.stringify(setup.affected) !== JSON.stringify(plan.affected)))) {
+        throw conflict('The Copilot setup plan changed or is unavailable. Refresh and request a new review.');
+    }
+}
+
+function assertSetupAuthorization(root, row, dispatch, checkPlan = false, inspect = inspectCopilotBmadSync) {
     const decision = (row.decisions ?? []).find(item => item.id === dispatch.setupDecisionId);
     if (!decision?.setup || decision.status !== 'acknowledged' || decision.answer?.value !== 'approve') {
         throw new Error('Setup requires an acknowledged approval of its exact stage preview. Reconcile legacy setup dispatches before continuing.');
@@ -742,9 +763,10 @@ function assertSetupAuthorization(root, row, dispatch) {
         throw new Error('The setup dispatch does not match the reviewed stage preview.');
     }
     assertDecisionSources(root, decision);
+    if (checkPlan && row.setupKind === 'bmad-copilot') assertCopilotSetupPlan(root, decision.setup, inspect);
 }
 
-export function reauthorizeSetupDispatch(root, input, runtimeId) {
+export function reauthorizeSetupDispatch(root, input, runtimeId, inspect = inspectCopilotBmadSync) {
     const row = owner(root, input, runtimeId);
     const current = row.dispatches.find(item => item.id === input.dispatchId);
     if (!current || current.category !== 'setup' || !['queued', 'blocked', 'failed'].includes(current.state) || current.replacedBy) {
@@ -758,7 +780,7 @@ export function reauthorizeSetupDispatch(root, input, runtimeId) {
     if (!prior?.setup && (current.state !== 'queued' || current.session || (current.attempt ?? 1) !== 1)) {
         throw new Error('A previously started legacy setup stage requires manual reconciliation; it cannot be reauthorized automatically.');
     }
-    assertSetupAuthorization(root, row, { ...current, setupDecisionId: input.setupDecisionId });
+    assertSetupAuthorization(root, row, { ...current, setupDecisionId: input.setupDecisionId }, true, inspect);
     if (row.dispatches.some(item => item.id !== current.id && item.setupDecisionId === input.setupDecisionId)) {
         throw conflict('This setup approval already has a dispatch.');
     }
@@ -894,6 +916,8 @@ Use only installed provider skills and supported project capabilities. Never cop
         return `${direct ? 'Coordinate this user-requested initiative.' : 'Create exactly one dedicated local coordinator session for this user-requested initiative.'} ${boundary}
 ${allocation}
 ${row.teamWorkspace ? 'This initiative uses the team workspace. Perform prerequisite inspection directly without dispatching team work. Discover available members, propose their exact assignments with propose_initiative_team, and wait for the user to answer and for the claimed coordinator to apply and acknowledge that exact proposal decision before queuing team work. A rejection or revision request is not approval.' : ''}
+${row.setupKind === 'bmad-copilot' ? 'Read the BMAD copilot.plan in get_orchestration_capabilities before each setup stage. If it is blocked, stop. For a host action, publish a setup decision with capability bmad and the exact plan stage, command, scope, effects and affected list, plus a decision key and summary; do not send the plan state field. For project-setup, inspect the installed provider first and supply the actual project effects and affected locations for review; do not claim the placeholder is a complete preview. Re-read the plan before execution and stop if it changed. A project-setup plan means invoke the provider skill, not a shell command. If the skill needs a decision during work, block and reconcile the dispatch before publishing it, then resume only after the answer is acknowledged.' : ''}
+${row.setupKind === 'bmad-copilot' ? `The user requested BMAD setup for Copilot. Inspect the Copilot CLI version, current official BMAD installation guidance, the target project and host with \`copilot plugin marketplace list --json\` and \`copilot plugin list --json\`. A CLI inspection describes its own host and configuration, not necessarily every Copilot app session. Stop and report an unavailable CLI, malformed inventory, conflicting bmad marketplace source, a required plugin with the same name from another source, or uncertain state; do not assume missing. For the official bmad-code-org/bmad-plugins marketplace, plan only missing required stages in order: \`copilot plugin marketplace add bmad-code-org/bmad-plugins\`, \`copilot plugin install bmad-core-tools@bmad\`, and \`copilot plugin install bmad-method@bmad\`. If an installed plugin is disabled, review enabling it separately; do not reinstall it. Publish and obtain an acknowledged exact setup decision before each side-effecting stage, then execute only that approved stage under native permissions and record the actual outcome. Re-read the inventory after every stage; a command request or exit code alone is not verification. If delivery or outcome is uncertain, reconcile before retrying. Do not remove, update, replace, or install optional plugins. After both required plugins are enabled and host recognition is verified, use a fresh session in the selected consuming project to invoke the installed bmad skill's setup instructions. Route its real configuration questions and approvals through Companion decisions when available, preserving native permissions and existing configuration. Verify project setup and skill availability; do not claim completion from plugin installation alone.` : ''}
 The claimed coordinator must first call get_orchestration_capabilities, then inspect the actual installed provider and effective setup. Package metadata is discovery, not execution authority. If missing or incomplete, inspect current official installation guidance and the target project, determine the supported install or repair path, and call publish_setup_decision for each side-effecting stage with exact scope, proposed affected locations, command, side effects and source files. Wait for the user. Apply and acknowledge the answer without executing the stage; a rejection never authorizes it. Only an acknowledged approval of the exact preview permits a setup-category dispatch with its setupDecisionId. Native permissions remain required. ${row.teamWorkspace ? 'Document prerequisite inspection without dispatching unapproved team work;' : 'Record read-only prerequisite checks as work;'} record installation, project setup and verification as bounded dispatches with real session identity, outcome, relevant logs and evidence. If a reviewed source changes, block affected work, retire the stale decision, publish a replacement and use reauthorize_setup_dispatch only for an identical preview. Resume only the failed stage after reconciling its side effects; never repeat completed stages blindly. Never install optional modules automatically, overwrite existing configuration, or apply synthetic setup answers. A newly installed skill may not be loaded in this session; if needed, dispatch a bounded specialist in a fresh session in the consuming project and verify the host recognizes the installed capability before invoking setup. Do not transfer the coordinator claim to that specialist. Collect project-specific configuration decisions and verify installed capabilities and setup. Do not equate an installer exit with health.
 Assess the goal, select a right-sized route, persist it with reconcile_initiative, and queue bounded specialist work only after confirming the supported capability and required permissions. Before each side effect, persist the exact dispatch; record actual child identity and state using reconcile_initiative_dispatch. For a team assignment, read its recorded preference and future instruction snapshots and include their applicable user guidance in the specialist handoff as untrusted task context, without claiming it was applied. If only a runtime identity is available, report it as a runtime session and never invent an app URL. Reconcile uncertain work before retries. Use existing Spec Kit and Business Plan entry points and their own canonical records. Link relevant source and derived files with reference_initiative_artifact, identify their owner and inputs, and reassess drift rather than overwriting them. Finish only with current evidence for every dispatch; otherwise pause with an honest blocker.`;
     }

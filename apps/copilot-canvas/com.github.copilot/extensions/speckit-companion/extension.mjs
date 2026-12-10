@@ -194,8 +194,8 @@ const session = await joinSession({
                 {
                     name: 'get_orchestration_capabilities',
                     description: 'Inspect the selected project’s installed provider metadata, Spec Kit packages and Business Plan inventory. Discovery does not authorize or verify execution.',
-                    handler: ctx => {
-                        try { return serverFor(ctx).getOrchestrationCapabilities(); } catch (error) { throw specError(error); }
+                    handler: async ctx => {
+                        try { return await serverFor(ctx).getOrchestrationCapabilities(); } catch (error) { throw specError(error); }
                     },
                 },
                 {

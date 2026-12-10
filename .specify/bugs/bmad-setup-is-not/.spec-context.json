@@ -1,0 +1,51 @@
+{
+  "workflow": "speckit",
+  "specName": "bmad-setup-is-not",
+  "history": [
+    {
+      "step": "assess",
+      "substep": null,
+      "kind": "start",
+      "by": "extension",
+      "at": "2026-12-10T19:40:54.129Z"
+    },
+    {
+      "step": "assess",
+      "substep": null,
+      "kind": "complete",
+      "by": "extension",
+      "at": "2026-12-10T19:41:52.764Z",
+      "did": "valid"
+    },
+    {
+      "step": "fix",
+      "substep": null,
+      "kind": "start",
+      "by": "extension",
+      "at": "2026-12-10T20:00:59.968Z"
+    },
+    {
+      "step": "fix",
+      "substep": null,
+      "kind": "complete",
+      "by": "extension",
+      "at": "2026-12-10T20:14:27.235Z",
+      "did": "partial"
+    },
+    {
+      "step": "test",
+      "substep": null,
+      "kind": "start",
+      "by": "extension",
+      "at": "2026-12-10T20:30:04.712Z"
+    },
+    {
+      "step": "test",
+      "substep": null,
+      "kind": "complete",
+      "by": "extension",
+      "at": "2026-12-10T20:32:51.310Z",
+      "did": "partial"
+    }
+  ]
+}
