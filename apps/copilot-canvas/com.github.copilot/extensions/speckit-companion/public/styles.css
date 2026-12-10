@@ -209,6 +209,22 @@ button { font: inherit; color: inherit; }
 .ecosystem-panel { padding: 1rem; color: var(--text-body); overflow-wrap: anywhere; }
 .ecosystem-panel h3, .ecosystem-panel h4 { margin: 0 0 .75rem; color: var(--text-primary); }
 .ecosystem-panel p { margin: .5rem 0; }
+.chief-page { max-width: 76rem; margin-inline: auto; }
+.chief-page > div > section, .chief-page > section { margin-block: 1.25rem; }
+.chief-initiative { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1rem; margin-block: .75rem; }
+.chief-form { display: grid; gap: .75rem; max-width: 42rem; }
+.chief-form label { display: grid; gap: .35rem; }
+.chief-form :is(input, textarea) { box-sizing: border-box; width: 100%; padding: .6rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-inset); color: var(--text-body); font: inherit; }
+.chief-form textarea { resize: vertical; }
+.chief-page :is(button, input, textarea, select, summary, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.team-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .75rem; }
+.team-card { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .8rem; background: var(--bg-inset); }
+.team-card h5 { margin: 0 0 .4rem; color: var(--text-primary); }
+.team-card :is(p, ul) { margin-block: .4rem; }
+.team-form { display: grid; gap: .6rem; max-width: 42rem; }
+.team-form label { display: grid; gap: .3rem; }
+.team-form :is(input, textarea, select) { box-sizing: border-box; width: 100%; padding: .6rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-inset); color: var(--text-body); font: inherit; }
+.team-form textarea { resize: vertical; }
 .ecosystem-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .ecosystem-actions .search { width: auto; max-width: 100%; }
 .board-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: .75rem; margin-bottom: 1rem; }

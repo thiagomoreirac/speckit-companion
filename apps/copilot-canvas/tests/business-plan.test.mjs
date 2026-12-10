@@ -4,7 +4,73 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBusinessPlanHost } from '../com.github.copilot/extensions/speckit-companion/business-plan.mjs';
+import { orchestrationCapabilities } from '../com.github.copilot/extensions/speckit-companion/orchestration.mjs';
 import { createSpecServer } from '../com.github.copilot/extensions/speckit-companion/server.mjs';
+
+it('normalizes Windows graph paths before pinning their repository content', () => {
+    const root = mkdtempSync(join(tmpdir(), 'canvas-business-plan-path-'));
+    try {
+        mkdirSync(join(root, 'business-plans', 'example'), { recursive: true });
+        writeFileSync(join(root, 'business-plans', 'example', 'traceability.json'), '{}');
+        const plans = [{ filePath: 'business-plans\\example\\traceability.json' }, { filePath: '..\\outside.json' }];
+        const { businessPlan } = orchestrationCapabilities(root, { plans });
+        assert.equal(businessPlan.targets.length, 1);
+        assert.equal(businessPlan.targets[0].path, 'business-plans/example/traceability.json');
+        assert.match(businessPlan.targets[0].revision, /^[a-f0-9]{64}$/);
+        assert.match(businessPlan.targetIssues[0].message, /inside this repository/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it('projects Spec Kit and Business Plan through one capability inventory without taking artifact ownership', () => {
+    const root = mkdtempSync(join(tmpdir(), 'canvas-orchestration-inventory-'));
+    try {
+        const specKit = { specs: [{ id: 'specs/001-demo', commands: ['speckit.plan'] }], issues: [] };
+        const businessPlan = { plans: [], commands: [{ id: 'speckit.business-plan.discovery' }] };
+        const inventory = orchestrationCapabilities(root, businessPlan, specKit);
+        assert.equal(inventory.specKit, specKit);
+        assert.equal(inventory.businessPlan.commands, businessPlan.commands);
+        assert.deepEqual(inventory.businessPlan.targets, []);
+        assert.deepEqual(inventory.packages.map(packageInfo => packageInfo.kind), ['extension', 'preset', 'workflow', 'bundle']);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it('requests a reviewed Business Plan action through the initiative owner without changing its graph', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'canvas-business-plan-initiative-'));
+    const host = createBusinessPlanHost({ send: async () => ({ sent: false }) });
+    await host.run(root, { type: 'createDemoPlan' });
+    const sent = [];
+    const board = await createSpecServer({ root, send: async prompt => { sent.push(prompt); return true; } });
+    const base = `http://127.0.0.1:${board.port}`;
+    const headers = { 'content-type': 'application/json', 'x-speckit-token': board.token };
+    const post = (path, body) => fetch(`${base}${path}`, { method: 'POST', headers, body: JSON.stringify({ expectedRoot: root, ...body }) });
+    try {
+        const inventory = await (await fetch(`${base}/api/orchestration/capabilities`, { headers })).json();
+        const target = inventory.businessPlan.targets[0];
+        const command = inventory.businessPlan.commands.find(item => item.id === 'speckit.business-plan.discovery');
+        assert.ok(target && command);
+        const graphFile = join(root, target.path);
+        const original = readFileSync(graphFile, 'utf8');
+        const created = await (await post('/api/initiatives/create', { provider: 'bmad', title: 'Business', goal: 'Review business case', confirmed: true })).json();
+        const row = board.claimInitiative({ id: created.initiative.id, revision: created.initiative.revision,
+            owner: { sessionId: '01234567-89ab-cdef-0123-456789abcdef', name: 'Owner', url: 'ghapp://sessions/01234567-89ab-cdef-0123-456789abcdef' } }, 'runtime');
+        const action = { id: row.id, revision: row.revision, action: 'business-plan', commandId: command.id, graphPath: target.path, graphRevision: target.revision, confirmed: true };
+        const sentBeforeAction = sent.length;
+        const unauthorized = await fetch(`${base}/api/initiatives/action`, {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...action, expectedRoot: root }),
+        });
+        assert.notEqual(unauthorized.status, 200);
+        assert.notEqual((await post('/api/initiatives/action', { ...action, expectedRoot: `${root}-other` })).status, 200);
+        assert.notEqual((await post('/api/initiatives/action', { ...action, confirmed: false })).status, 200);
+        assert.equal(sent.length, sentBeforeAction);
+        assert.equal((await post('/api/initiatives/action', action)).status, 200);
+        assert.match(sent.at(-1), /existing Business Plan entry point/);
+        assert.match(sent.at(-1), /installed, enabled capability/);
+        assert.equal(readFileSync(graphFile, 'utf8'), original);
+        writeFileSync(graphFile, `${original}\n`);
+        assert.equal((await post('/api/initiatives/action', action)).status, 409);
+        assert.equal((await post('/api/initiatives/action', { ...action, commandId: 'unknown' })).status, 409);
+    } finally { await board.close(); rmSync(root, { recursive: true, force: true }); }
+});
 
 describe('Business Plan canvas host', () => {
     let root;

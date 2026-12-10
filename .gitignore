@@ -82,6 +82,12 @@ apps/vscode/webview/src/pipeline-builder/__screenshots__/diff/
 # loosening the rules that keep those fixtures tracked.
 .agents/skills/higgsfield-*/
 .claude/skills/higgsfield-*
+.agents/skills/bmad/
+.agents/skills/bmad-*/
+.agents/skills/bmod-*/
+/_bmad/
+/_bmad-output/
+/.bmad-help-setup-modules.toml
 skills-lock.json
 
 # Hook wiring each assistant writes into the repo when a skill installs its

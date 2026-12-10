@@ -6,6 +6,85 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createSpecServer } from '../com.github.copilot/extensions/speckit-companion/server.mjs';
+import { createDecisionsPage } from '../com.github.copilot/extensions/speckit-companion/public/decisions.js';
+
+it('shows a recorded initiative answer when coordinator notification fails', async () => {
+    const el = (tag, attributes = {}, ...children) => ({
+        tag, ...attributes, children,
+        append(...nodes) { this.children.push(...nodes); },
+        replaceChildren(...nodes) { this.children = nodes; },
+        setAttribute(name, value) { this[name] = value; },
+        removeAttribute(name) { delete this[name]; },
+    });
+    const panel = el('div');
+    let answered = false, reports = 0, requestedAction;
+    const decision = { id: 'decision', initiativeId: 'initiative', initiativeRevision: 'revision', initiativeTitle: 'Example',
+        question: 'Choose scope', context: 'Scope matters', status: 'pending', options: [{ value: 'a', label: 'A' }] };
+    const page = createDecisionsPage({ panel, el, root: () => '/project', sendResult: async () => { reports++; },
+        api: async (path, body) => {
+            if (path === '/api/initiatives/answer') {
+                answered = true;
+                return { sent: false, deliveryError: 'Peer unavailable' };
+            }
+            if (path === '/api/initiatives/action') {
+                requestedAction = body.action;
+                return { sent: true };
+            }
+            return { root: '/project', paused: [], past: [], skipped: {}, canAnswerInitiative: true,
+                initiativeDecisions: [{ ...decision, status: answered ? 'answered' : 'pending' }] };
+        } });
+    await page.open();
+    const flatten = node => Array.isArray(node) ? node.flatMap(flatten) :
+        node && typeof node === 'object' ? [node, ...(node.children ?? []).flatMap(flatten)] : [node];
+    const nodes = flatten(panel);
+    nodes.find(node => node?.tag === 'label' && node.children.includes(' I reviewed the context and options.')).children[0].checked = true;
+    const button = nodes.find(node => node?.tag === 'button' && node.children.includes('Choose A'));
+    await button.onclick({ currentTarget: button });
+    assert.equal(reports, 0);
+    assert.match(panel.children[0].children[1].textContent, /Answer recorded, but notification is uncertain: Peer unavailable/);
+    assert.ok(flatten(panel).includes('The answer is recorded; the coordinator has not acknowledged applying it.'));
+    await page.open();
+    const retry = flatten(panel).find(node => node?.tag === 'button' && node.children.includes('Request reconciliation'));
+    assert.ok(retry);
+    await retry.onclick({ currentTarget: retry });
+    assert.equal(requestedAction, 'refresh');
+});
+
+it('offers an updated decision when an acknowledged source has changed', async () => {
+    const el = (tag, attributes = {}, ...children) => ({
+        tag, ...attributes, children,
+        append(...nodes) { this.children.push(...nodes); },
+        replaceChildren(...nodes) { this.children = nodes; },
+        setAttribute(name, value) { this[name] = value; },
+        removeAttribute(name) { delete this[name]; },
+    });
+    const panel = el('div');
+    let action, state = 'running';
+    const page = createDecisionsPage({ panel, el, root: () => '/project', api: async (path, body) => {
+        if (path === '/api/initiatives/action') { action = body.action; return { sent: true }; }
+        return { root: '/project', paused: [], past: [], skipped: {}, canAnswerInitiative: true,
+            initiativeDecisions: [{ id: 'decision', initiativeId: 'initiative', initiativeRevision: 'revision',
+                initiativeTitle: 'Example', initiativeState: state, question: 'Install?', context: 'Review.',
+                status: 'acknowledged', outcome: 'Approved.', options: [], sources: [{ path: 'plan.md', state: 'changed' }] }] };
+    } });
+    await page.open();
+    const flatten = node => Array.isArray(node) ? node.flatMap(flatten) :
+        node && typeof node === 'object' ? [node, ...(node.children ?? []).flatMap(flatten)] : [node];
+    const nodes = flatten(panel);
+    assert.ok(nodes.includes('A reviewed source changed or is unavailable. Request an updated decision.'));
+    const button = nodes.find(node => node?.tag === 'button' && node.children.includes('Request updated decision'));
+    assert.ok(button);
+    await button.onclick({ currentTarget: button });
+    assert.equal(action, 'refresh');
+    state = 'completed';
+    await page.open();
+    assert.ok(flatten(panel).includes('A reviewed source changed or is unavailable. Reopen the initiative for revalidation.'));
+    assert.equal(flatten(panel).some(node => node?.tag === 'button' && node.children.includes('Request updated decision')), false);
+    state = 'stopped';
+    await page.open();
+    assert.ok(flatten(panel).includes('A reviewed source changed or is unavailable. This initiative is stopped.'));
+    assert.equal(flatten(panel).some(node => node?.tag === 'button' && node.children.includes('Request updated decision')), false);
+});
 
 const repository = 'thiagomoreirac/speckit-companion-canvas-demo';
 const github = `https://github.com/${repository}`;
