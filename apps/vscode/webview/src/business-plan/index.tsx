@@ -9,6 +9,7 @@ import { BusinessPlanApp, type BusinessPlanNotice } from './BusinessPlanApp';
 
 declare const acquireVsCodeApi: () => { postMessage: (message: unknown) => void };
 const vscode = acquireVsCodeApi();
+const surface = new URLSearchParams(location.search).get('surface');
 
 function Root() {
     const [payload, setPayload] = useState<BusinessPlanPayload | null>(null);
@@ -36,6 +37,8 @@ function Root() {
 
     return (
         <BusinessPlanApp
+            surface={surface === 'canvas' || surface === 'integrations' ? surface : 'workspace'}
+            onOpenIntegrations={() => window.parent.postMessage({ type: 'speckit-canvas:open-integrations' }, location.origin)}
             payload={payload}
             notice={notice}
             onDismissNotice={() => setNotice(null)}

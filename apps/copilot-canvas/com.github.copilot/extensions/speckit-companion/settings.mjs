@@ -7,6 +7,7 @@ import { isCompanionInstalled } from './prompts.mjs';
 export const SETTINGS_PATH = '.vscode/settings.json';
 const MAX_BYTES = 512 * 1024;
 const groups = {
+    'Business Plan': ['businessPlan.graphPaths', 'businessPlan.catalogSource'],
     'Project & workflows': ['specDirectories', 'assessmentsDirectory', 'projectFolder', 'defaultWorkflow', 'customWorkflows', 'customCommands'],
     Assistant: ['aiProvider', 'permissionMode', 'commandFormat', 'aiContextInstructions'],
     Interface: ['viewer.activityPanel', 'companion.installPrompt', 'views.steering.visible', 'views.settings.visible', 'notifications.stepComplete', 'telemetry'],
@@ -23,6 +24,7 @@ const notes = {
 };
 const readOnly = new Set(['aiProvider', 'permissionMode']);
 const titles = {
+    'businessPlan.graphPaths': 'Business plan graph paths', 'businessPlan.catalogSource': 'Business plan catalog source',
     specDirectories: 'Spec directories', assessmentsDirectory: 'Assessments directory', projectFolder: 'VS Code project folder',
     defaultWorkflow: 'Default workflow', customWorkflows: 'Custom workflows', customCommands: 'Custom commands',
     aiProvider: 'Assistant provider', permissionMode: 'Tool permissions', commandFormat: 'Command spelling',
@@ -72,7 +74,7 @@ function valueError(key, value) {
         const error = validate.errors?.[0];
         return `${key}${error?.instancePath ?? ''} ${error?.message ?? 'has an invalid value'}.`;
     }
-    if (key === 'speckit.specDirectories' && !value.every(pattern => relativeProjectPath(pattern, true))) return `${key} requires repository-relative paths or globs.`;
+    if (['speckit.specDirectories', 'speckit.businessPlan.graphPaths'].includes(key) && !value.every(pattern => relativeProjectPath(pattern, true))) return `${key} requires repository-relative paths or globs.`;
     if (key === 'speckit.assessmentsDirectory' && !relativeProjectPath(value)) return `${key} requires a repository-relative directory.`;
     return null;
 }

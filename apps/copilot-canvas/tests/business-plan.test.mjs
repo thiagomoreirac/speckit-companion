@@ -161,6 +161,31 @@ describe('Business Plan canvas host', () => {
         }
     });
 
+    it('keeps workflow runs scoped to the selected workspace revision', async () => {
+        const project = mkdtempSync(join(tmpdir(), 'canvas-bp-revisions-'));
+        try {
+            const a = 'business-plans/revision-a/traceability.json';
+            const b = 'business-plans/revision-b/traceability.json';
+            await host.run(project, { type: 'createNewPlan', title: 'Revision A' });
+            await host.run(project, { type: 'createNewPlan', title: 'Revision B' });
+            for (const [id, graph] of [['run-a', a], ['unscoped', null]]) {
+                const directory = join(project, '.specify', 'workflows', 'runs', id);
+                mkdirSync(directory, { recursive: true });
+                writeFileSync(join(directory, 'state.json'), JSON.stringify({
+                    run_id: id, workflow_id: 'business-plan', status: 'paused', steps: { 'review-plan': { status: 'paused' } },
+                }));
+                if (graph) writeFileSync(join(directory, 'inputs.json'), JSON.stringify({ graph }));
+            }
+            const [selectedB] = await host.run(project, { type: 'selectPlan', filePath: b });
+            assert.equal(selectedB.payload.plans.length, 2);
+            assert.equal(selectedB.payload.workflowRun, null);
+            const [selectedA] = await host.run(project, { type: 'selectPlan', filePath: a });
+            assert.equal(selectedA.payload.workflowRun.runId, 'run-a');
+        } finally {
+            rmSync(project, { recursive: true, force: true });
+        }
+    });
+
     it('dispatches workflow and catalog commands through the session sender', async () => {
         const stepResult = await host.run(root, {
             type: 'runStep',

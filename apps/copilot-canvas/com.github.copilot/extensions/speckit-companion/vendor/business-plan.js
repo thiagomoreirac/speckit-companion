@@ -134,7 +134,7 @@
     };
   }
   function q(n2, u4, t3, i3, r3, o3, e3, f4, c3, a3) {
-    var s3, h3, p3, v3, y3, d3, _2, k3, x2, M, I2, P2, A2, H2, T3, j3, F = u4.type;
+    var s3, h3, p3, v3, y3, d3, _2, k3, x2, M, I2, P2, A3, H2, T3, j3, F = u4.type;
     if (void 0 !== u4.constructor) return null;
     128 & t3.__u && (c3 = !!(32 & t3.__u), o3 = [f4 = u4.__e = t3.__e]), (s3 = l.__b) && s3(u4);
     n: if ("function" == typeof F) {
@@ -152,9 +152,9 @@
             p3.componentDidUpdate(y3, d3, _2);
           });
         }
-        if (p3.context = P2, p3.props = x2, p3.__P = n2, p3.__e = false, A2 = l.__r, H2 = 0, M) p3.state = p3.__s, p3.__d = false, A2 && A2(u4), s3 = p3.render(p3.props, p3.state, p3.context), w.push.apply(p3.__h, p3._sb), p3._sb = [];
+        if (p3.context = P2, p3.props = x2, p3.__P = n2, p3.__e = false, A3 = l.__r, H2 = 0, M) p3.state = p3.__s, p3.__d = false, A3 && A3(u4), s3 = p3.render(p3.props, p3.state, p3.context), w.push.apply(p3.__h, p3._sb), p3._sb = [];
         else do {
-          p3.__d = false, A2 && A2(u4), s3 = p3.render(p3.props, p3.state, p3.context), p3.state = p3.__s;
+          p3.__d = false, A3 && A3(u4), s3 = p3.render(p3.props, p3.state, p3.context), p3.state = p3.__s;
         } while (p3.__d && ++H2 < 25);
         p3.state = p3.__s, null != p3.getChildContext && (i3 = m(m({}, i3), p3.getChildContext())), M && !v3 && null != p3.getSnapshotBeforeUpdate && (_2 = p3.getSnapshotBeforeUpdate(y3, d3)), T3 = null != s3 && s3.type === S && null == s3.key ? E(s3.props.children) : s3, f4 = L(n2, g(T3) ? T3 : [T3], u4, t3, i3, r3, o3, e3, f4, c3, a3), p3.base = u4.__e, u4.__u &= -161, p3.__h.length && e3.push(p3), k3 && (p3.__E = p3.__ = null);
       } catch (n3) {
@@ -316,6 +316,11 @@
   function h2(n2, u4) {
     var i3 = s2(t2++, 3);
     !c2.__s && C2(i3.__H, u4) && (i3.__ = n2, i3.u = u4, r2.__H.__h.push(i3));
+  }
+  function A2(n2) {
+    return o2 = 5, T2(function() {
+      return { current: n2 };
+    }, []);
   }
   function T2(n2, r3) {
     var u4 = s2(t2++, 7);
@@ -755,6 +760,7 @@
     return BUSINESS_PLAN_COMMANDS.filter((c3) => c3.phase === phase);
   }
   function PipelineStepper({
+    guided = false,
     activePhase,
     selectedPhaseFilter,
     countsByKind,
@@ -764,10 +770,18 @@
     onRunStep,
     onAnswerGate
   }) {
-    const displayPhase = selectedPhaseFilter === "all" ? activePhase : selectedPhaseFilter;
+    const nextCommand = BUSINESS_PLAN_COMMANDS.find((command) => !workflowRun?.steps.some((step) => step.id === command.workflowStepId && step.state === "done"));
+    const pausedGateMeta = workflowRun?.pausedAt ? BUSINESS_PLAN_PHASES.find((p3) => p3.gateId === workflowRun.pausedAt) : void 0;
+    const currentPhase = guided ? pausedGateMeta?.id ?? nextCommand?.phase ?? activePhase : activePhase;
+    const displayPhase = selectedPhaseFilter === "all" ? currentPhase : selectedPhaseFilter;
     const displayPhaseMeta = BUSINESS_PLAN_PHASES.find((p3) => p3.id === displayPhase) ?? BUSINESS_PLAN_PHASES[0];
     const phaseCommands = commandsForPhase(displayPhase);
-    const pausedGateMeta = workflowRun?.pausedAt ? BUSINESS_PLAN_PHASES.find((p3) => p3.gateId === workflowRun.pausedAt) : void 0;
+    const guidance = {
+      plan: "You provide the sponsor, problem, constraints and source evidence. The assistant runs discovery and drafts the plan. You review the plan before strategy.",
+      strategy: "You provide baselines, targets, budget and tradeoffs. The assistant drafts objectives, initiatives, business cases and the roadmap. You approve priorities and commitments.",
+      delivery: "You confirm scope and acceptance criteria. The assistant derives epics, PRDs, specifications, technical plans and tasks from the approved roadmap.",
+      outcomes: "You provide verified delivery and measurement evidence. The assistant checks traceability and compares outcomes with targets. You review the results."
+    };
     return /* @__PURE__ */ u3("section", { class: "bp-stepper-section", "aria-label": "Business plan workflow phases", children: [
       /* @__PURE__ */ u3("div", { class: "bp-stepper-header", children: [
         /* @__PURE__ */ u3("div", { class: "bp-stepper-title-row", children: [
@@ -784,11 +798,43 @@
           }
         )
       ] }),
+      guided && /* @__PURE__ */ u3("div", { class: "bp-workflow-guide", children: [
+        /* @__PURE__ */ u3("h2", { class: "bp-subheading", children: workflowRun?.pausedAt ? "Review required before continuing" : workflowRun ? "Continue your workflow" : "Start with Discovery" }),
+        /* @__PURE__ */ u3("p", { children: guidance[displayPhase] }),
+        /* @__PURE__ */ u3("p", { children: "Stage coverage shows artifacts present, not step completion or human approval. Run status below comes from the recorded workflow." }),
+        !workflowRun?.pausedAt && nextCommand && /* @__PURE__ */ u3("button", { type: "button", class: "bp-btn bp-btn-primary bp-btn-sm", onClick: () => onRunStep(nextCommand.id), children: [
+          workflowRun ? "Next recorded step" : "Start",
+          ": ",
+          nextCommand.label
+        ] }),
+        /* @__PURE__ */ u3("ol", { class: "bp-guided-steps", "aria-label": `${displayPhaseMeta.shortLabel} step guide`, children: phaseCommands.map((command) => {
+          const recorded = workflowRun?.steps.find((step) => step.id === command.workflowStepId);
+          return /* @__PURE__ */ u3("li", { children: [
+            /* @__PURE__ */ u3("strong", { children: command.label }),
+            " ",
+            /* @__PURE__ */ u3("span", { children: recorded?.state ?? "Not recorded" }),
+            /* @__PURE__ */ u3("p", { children: command.description }),
+            /* @__PURE__ */ u3(
+              "button",
+              {
+                type: "button",
+                class: "bp-btn bp-btn-secondary bp-btn-xs",
+                disabled: Boolean(workflowRun?.pausedAt),
+                onClick: () => onRunStep(command.id),
+                children: [
+                  "Run ",
+                  command.label
+                ]
+              }
+            )
+          ] }, command.id);
+        }) })
+      ] }),
       /* @__PURE__ */ u3("div", { class: "bp-phases-rail", role: "tablist", "aria-label": "Business plan phases", children: BUSINESS_PLAN_PHASES.map((phase, idx) => {
         const nodeCount = countPhaseNodes(phase, countsByKind);
         const coverage = phaseStageCoverage(phase, countsByKind);
-        const isSelected = selectedPhaseFilter === phase.id;
-        const isActive = activePhase === phase.id;
+        const isSelected = guided ? displayPhase === phase.id : selectedPhaseFilter === phase.id;
+        const isActive = currentPhase === phase.id;
         const isComplete = coverage.filled === coverage.total && nodeCount > 0;
         const gatePaused = workflowRun?.pausedAt !== void 0 && phase.gateId !== void 0 && workflowRun.pausedAt === phase.gateId;
         const stateClass = gatePaused ? "is-gate-paused" : isSelected ? "is-selected" : isActive ? "is-active" : isComplete ? "is-complete" : "is-pending";
@@ -877,7 +923,7 @@
           )
         ] })
       ] }),
-      /* @__PURE__ */ u3("div", { class: "bp-phase-actions-bar", children: [
+      !guided && /* @__PURE__ */ u3("div", { class: "bp-phase-actions-bar", children: [
         /* @__PURE__ */ u3("span", { class: "bp-phase-actions-label", children: [
           displayPhaseMeta.label,
           " actions:"
@@ -1619,6 +1665,7 @@
 
   // apps/vscode/webview/src/business-plan/CatalogIntegrationPanel.tsx
   function CatalogIntegrationPanel({
+    setupOnly = false,
     catalog,
     workflowRun,
     commandSpellings,
@@ -1655,7 +1702,7 @@
               children: "Open Consuming Project on GitHub"
             }
           ),
-          /* @__PURE__ */ u3(
+          !setupOnly && /* @__PURE__ */ u3(
             "button",
             {
               type: "button",
@@ -1762,7 +1809,7 @@
             }
           )
         ] }),
-        /* @__PURE__ */ u3("article", { class: "bp-setup-card", children: [
+        !setupOnly && /* @__PURE__ */ u3("article", { class: "bp-setup-card", children: [
           /* @__PURE__ */ u3("div", { class: "bp-setup-card-head", children: [
             /* @__PURE__ */ u3("span", { class: "bp-setup-step", children: "STEP 4" }),
             /* @__PURE__ */ u3("span", { class: `bp-status-badge ${workflowRun ? "is-info" : "is-muted"}`, children: workflowRun ? workflowRun.status : "Not run yet" })
@@ -1797,7 +1844,7 @@
           ] })
         ] })
       ] }),
-      /* @__PURE__ */ u3("div", { class: "bp-commands-catalog", children: [
+      !setupOnly && /* @__PURE__ */ u3("div", { class: "bp-commands-catalog", children: [
         /* @__PURE__ */ u3("h3", { class: "bp-subheading", children: [
           "Business Plan & Delivery Commands (",
           BUSINESS_PLAN_COMMANDS.length,
@@ -1838,6 +1885,8 @@
 
   // apps/vscode/webview/src/business-plan/BusinessPlanApp.tsx
   function BusinessPlanApp({
+    surface: surface2 = "workspace",
+    onOpenIntegrations,
     payload,
     notice,
     onDismissNotice,
@@ -1846,6 +1895,14 @@
     const [activeTab, setActiveTab] = d2(payload?.initialTab ?? "overview");
     const [selectedPhaseFilter, setSelectedPhaseFilter] = d2("all");
     const [selectedNodeId, setSelectedNodeId] = d2(null);
+    const canvas = surface2 !== "workspace";
+    const previousPlan = A2(payload?.activePlanPath);
+    h2(() => {
+      if (previousPlan.current === payload?.activePlanPath) return;
+      previousPlan.current = payload?.activePlanPath;
+      setSelectedNodeId(null);
+      setSelectedPhaseFilter("all");
+    }, [payload?.activePlanPath]);
     h2(() => {
       if (payload?.initialTab) {
         setActiveTab(payload.initialTab);
@@ -1950,12 +2007,34 @@
       }
     };
     const catalogUrl = `${DEFAULT_CATALOG_URL}/tree/main/examples/consuming-project`;
+    const catalogPanel = /* @__PURE__ */ u3(
+      CatalogIntegrationPanel,
+      {
+        setupOnly: canvas,
+        catalog: payload.catalog,
+        workflowRun: payload.workflowRun,
+        commandSpellings: payload.commandSpellings,
+        onConfigureAuth: () => send({ type: "configureAuth" }),
+        onRegisterCatalog: (source) => send({ type: "registerCatalog", source }),
+        onInstallBundle: () => send({ type: "installBundle" }),
+        onRunWorkflow: handleRunWorkflow,
+        onRunStep: (id) => handleRunStep(id),
+        onOpenCatalogRepo: () => send({ type: "openExternal", url: catalogUrl }),
+        onCreateDemoPlan: () => send({ type: "createDemoPlan" })
+      }
+    );
+    if (surface2 === "integrations") {
+      return /* @__PURE__ */ u3("div", { class: "bp-shell", children: [
+        notice && /* @__PURE__ */ u3("div", { class: `bp-notice bp-notice-${notice.tone}`, role: "status", children: notice.text }),
+        catalogPanel
+      ] });
+    }
     return /* @__PURE__ */ u3("div", { class: "bp-shell", children: [
       /* @__PURE__ */ u3("header", { class: "bp-header", children: [
         /* @__PURE__ */ u3("div", { class: "bp-header-left", children: [
           /* @__PURE__ */ u3("div", { class: "bp-title-row", children: [
             /* @__PURE__ */ u3("span", { class: "bp-brand-kicker", children: "SPECKIT BUSINESS PLAN" }),
-            payload.plans.length > 1 ? /* @__PURE__ */ u3(
+            !canvas && payload.plans.length > 1 ? /* @__PURE__ */ u3(
               "select",
               {
                 class: "bp-plan-select",
@@ -1978,10 +2057,11 @@
             payload.activePlanPath && /* @__PURE__ */ u3("span", { class: "bp-path-label", title: payload.activePlanPath, children: payload.activePlanPath }),
             activeSummary && activeSummary.origin !== "unknown" && /* @__PURE__ */ u3("span", { class: `bp-origin-pill bp-origin-${activeSummary.origin}`, children: activeSummary.origin === "synthetic" ? "Example / Synthetic" : "Declared Plan" }),
             validation && /* @__PURE__ */ u3("span", { class: `bp-status-badge ${validation.passed ? "is-pass" : "is-error"}`, children: validation.passed ? `${kpis.checksPassed}/${kpis.checksTotal} checks passing` : `${validation.errorCount} validation ${validation.errorCount === 1 ? "error" : "errors"}` }),
-            /* @__PURE__ */ u3("span", { class: `bp-status-badge ${payload.catalog.bundleReady ? "is-pass" : "is-warning"}`, children: payload.catalog.bundleReady ? `Bundle ${payload.catalog.bundleId} ready` : `Catalog bundle ${payload.catalog.installedCount}/${payload.catalog.totalComponents}` })
+            !canvas && /* @__PURE__ */ u3("span", { class: `bp-status-badge ${payload.catalog.bundleReady ? "is-pass" : "is-warning"}`, children: payload.catalog.bundleReady ? `Bundle ${payload.catalog.bundleId} ready` : `Catalog bundle ${payload.catalog.installedCount}/${payload.catalog.totalComponents}` })
           ] })
         ] }),
         /* @__PURE__ */ u3("div", { class: "bp-header-actions", children: [
+          canvas && /* @__PURE__ */ u3("button", { type: "button", class: "bp-btn bp-btn-ghost bp-btn-sm", onClick: onOpenIntegrations, children: "Set up in Workflow Builder \u2192 Integrations" }),
           payload.activePlanPath && /* @__PURE__ */ u3(S, { children: [
             /* @__PURE__ */ u3(
               "button",
@@ -2023,6 +2103,33 @@
           )
         ] })
       ] }),
+      canvas && /* @__PURE__ */ u3("section", { class: "bp-plan-library", "aria-label": "Business plan versions", children: [
+        /* @__PURE__ */ u3("h2", { class: "bp-subheading", children: "Plans & versions" }),
+        /* @__PURE__ */ u3("p", { children: "Separate plans and revisions found in this workspace. Select a file to view its workflow and traceability." }),
+        payload.plans.length ? /* @__PURE__ */ u3("ul", { class: "bp-plan-list", children: payload.plans.map((plan) => /* @__PURE__ */ u3("li", { children: /* @__PURE__ */ u3(
+          "button",
+          {
+            type: "button",
+            class: `bp-plan-entry ${plan.filePath === payload.activePlanPath ? "is-selected" : ""}`,
+            "aria-pressed": plan.filePath === payload.activePlanPath,
+            onClick: () => send({ type: "selectPlan", filePath: plan.filePath }),
+            children: [
+              /* @__PURE__ */ u3("strong", { children: plan.title }),
+              /* @__PURE__ */ u3("span", { class: "bp-plan-path", children: plan.filePath }),
+              /* @__PURE__ */ u3("span", { children: plan.summary }),
+              /* @__PURE__ */ u3("span", { children: [
+                plan.approvalStatus,
+                " \xB7 ",
+                plan.coveredStages,
+                "/",
+                plan.totalStages,
+                " stages \xB7 ",
+                plan.parseError ? "Unable to parse" : plan.validationPassed ? "Validation passing" : `${plan.errorCount} validation errors`
+              ] })
+            ]
+          }
+        ) }, plan.filePath)) }) : /* @__PURE__ */ u3("p", { children: "No saved plans or revisions yet. Create a starter plan below." })
+      ] }),
       notice && /* @__PURE__ */ u3("div", { class: `bp-notice bp-notice-${notice.tone}`, role: "status", children: [
         /* @__PURE__ */ u3("span", { children: notice.text }),
         /* @__PURE__ */ u3(
@@ -2061,15 +2168,32 @@
             " business plan graph was found in",
             " ",
             /* @__PURE__ */ u3("strong", { children: payload.workspaceName }),
-            " yet. Start with a clean starter plan, import the 16-stage ",
-            /* @__PURE__ */ u3("code", { children: "consuming-project" }),
-            " demo from",
-            " ",
-            /* @__PURE__ */ u3("code", { children: payload.catalog.catalogRepo }),
-            ", or install the",
-            " ",
-            /* @__PURE__ */ u3("code", { children: payload.catalog.bundleId }),
-            " bundle directly."
+            " yet. Start with a clean starter plan,",
+            canvas ? "or explore the demo to learn the workflow." : /* @__PURE__ */ u3(S, { children: [
+              "import the 16-stage ",
+              /* @__PURE__ */ u3("code", { children: "consuming-project" }),
+              " demo from",
+              " ",
+              /* @__PURE__ */ u3("code", { children: payload.catalog.catalogRepo }),
+              ", or install the",
+              " ",
+              /* @__PURE__ */ u3("code", { children: payload.catalog.bundleId }),
+              " bundle directly."
+            ] })
+          ] }),
+          canvas && /* @__PURE__ */ u3("ol", { class: "bp-start-guide", children: [
+            /* @__PURE__ */ u3("li", { children: [
+              /* @__PURE__ */ u3("strong", { children: "Create a starter plan." }),
+              " You name the problem and sponsor; Companion creates its traceability file."
+            ] }),
+            /* @__PURE__ */ u3("li", { children: [
+              /* @__PURE__ */ u3("strong", { children: "Start Discovery." }),
+              " You supply source evidence and constraints; the assistant frames the plan and records gaps."
+            ] }),
+            /* @__PURE__ */ u3("li", { children: [
+              /* @__PURE__ */ u3("strong", { children: "Review each phase." }),
+              " Follow Plan, Strategy, Delivery and Outcomes below; you own approval decisions and real outcome evidence."
+            ] })
           ] }),
           /* @__PURE__ */ u3("div", { class: "bp-onboarding-actions", children: [
             /* @__PURE__ */ u3(
@@ -2090,7 +2214,7 @@
                 children: "Create Starter Business Plan"
               }
             ),
-            /* @__PURE__ */ u3(
+            !canvas && /* @__PURE__ */ u3(
               "button",
               {
                 type: "button",
@@ -2101,21 +2225,7 @@
             )
           ] })
         ] }),
-        /* @__PURE__ */ u3(
-          CatalogIntegrationPanel,
-          {
-            catalog: payload.catalog,
-            workflowRun: payload.workflowRun,
-            commandSpellings: payload.commandSpellings,
-            onConfigureAuth: () => send({ type: "configureAuth" }),
-            onRegisterCatalog: (source) => send({ type: "registerCatalog", source }),
-            onInstallBundle: () => send({ type: "installBundle" }),
-            onRunWorkflow: handleRunWorkflow,
-            onRunStep: (id) => handleRunStep(id),
-            onOpenCatalogRepo: () => send({ type: "openExternal", url: catalogUrl }),
-            onCreateDemoPlan: () => send({ type: "createDemoPlan" })
-          }
-        )
+        !canvas && catalogPanel
       ] }) : /* @__PURE__ */ u3(S, { children: [
         /* @__PURE__ */ u3("section", { class: "bp-kpi-strip", "aria-label": "Business plan summary metrics", children: [
           /* @__PURE__ */ u3("div", { class: "bp-kpi-card", children: [
@@ -2171,6 +2281,7 @@
         /* @__PURE__ */ u3(
           PipelineStepper,
           {
+            guided: canvas,
             activePhase: activeSummary?.currentPhase ?? "plan",
             selectedPhaseFilter,
             countsByKind,
@@ -2233,7 +2344,7 @@
               ]
             }
           ),
-          /* @__PURE__ */ u3(
+          !canvas && /* @__PURE__ */ u3(
             "button",
             {
               type: "button",
@@ -2294,21 +2405,7 @@
                 onRunStep: (id) => handleRunStep(id)
               }
             ),
-            activeTab === "catalog" && /* @__PURE__ */ u3(
-              CatalogIntegrationPanel,
-              {
-                catalog: payload.catalog,
-                workflowRun: payload.workflowRun,
-                commandSpellings: payload.commandSpellings,
-                onConfigureAuth: () => send({ type: "configureAuth" }),
-                onRegisterCatalog: (source) => send({ type: "registerCatalog", source }),
-                onInstallBundle: () => send({ type: "installBundle" }),
-                onRunWorkflow: handleRunWorkflow,
-                onRunStep: (id) => handleRunStep(id),
-                onOpenCatalogRepo: () => send({ type: "openExternal", url: catalogUrl }),
-                onCreateDemoPlan: () => send({ type: "createDemoPlan" })
-              }
-            )
+            activeTab === "catalog" && !canvas && catalogPanel
           ] }),
           selectedNode && /* @__PURE__ */ u3(
             NodeInspector,
@@ -2334,6 +2431,7 @@
 
   // apps/vscode/webview/src/business-plan/index.tsx
   var vscode = acquireVsCodeApi();
+  var surface = new URLSearchParams(location.search).get("surface");
   function Root() {
     const [payload, setPayload] = d2(null);
     const [notice, setNotice] = d2(null);
@@ -2357,6 +2455,8 @@
     return /* @__PURE__ */ u3(
       BusinessPlanApp,
       {
+        surface: surface === "canvas" || surface === "integrations" ? surface : "workspace",
+        onOpenIntegrations: () => window.parent.postMessage({ type: "speckit-canvas:open-integrations" }, location.origin),
         payload,
         notice,
         onDismissNotice: () => setNotice(null),
