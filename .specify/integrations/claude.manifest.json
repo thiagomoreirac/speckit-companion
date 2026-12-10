@@ -13,7 +13,7 @@
     ".claude/skills/speckit-specify/SKILL.md": "044bfaa8d053f1bb4006f318fdf691fabf7da71e1f0ec4908527d5c8eddc61d5",
     ".claude/skills/speckit-tasks/SKILL.md": "d148aeda1011260c4465c5f105fa1e045a0b0224ccb3e6e0c1ec32c732cae1ae",
     ".specify/events.py": "af8e5daa02a87c4d49118ebcf45e76a5a6094e968074ded52aac7c475fa7c3e6",
-    ".claude/settings.json": "9e7085309b5475e5b5a8702363f69acbc494fe113637869251f34e12b823502d"
+    ".claude/settings.json": "332cea15c254ab2ff2f18c799c6005cbbade1b238e92279cb5a7e2f00cf12b01"
   },
   "ownership_modes": {
     ".specify/events.py": "shared",
