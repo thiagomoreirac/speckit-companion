@@ -1,9 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { discoverBmad } from '../com.github.copilot/extensions/speckit-companion/bmad-provider.mjs';
+import { copilotExecutable, inspectCopilotBmad, inspectCopilotBmadSync } from '../com.github.copilot/extensions/speckit-companion/bmad-copilot.mjs';
 import { orchestrationProviders } from '../com.github.copilot/extensions/speckit-companion/orchestration.mjs';
 import { createSpecServer } from '../com.github.copilot/extensions/speckit-companion/server.mjs';
 
@@ -18,6 +19,90 @@ function fixture() {
 }
 
 describe('BMAD provider discovery', () => {
+    it('inspects marketplace and plugin state without conflating it with project setup', async () => {
+        const find = () => 'copilot';
+        const run = (marketplaces, plugins) => async (file, args, options) => {
+            assert.equal(file, 'copilot');
+            assert.equal(options.cwd, '.');
+            assert.equal(options.timeout, 10000);
+            assert.equal(options.shell, undefined);
+            assert.equal(args.at(-1), '--json');
+            return { stdout: JSON.stringify(args.includes('marketplace') ? marketplaces : plugins) };
+        };
+        const market = [{ name: 'bmad', source: 'GitHub: bmad-code-org/bmad-plugins' }];
+        const plugins = [{ name: 'bmad-core-tools', marketplace: 'bmad', enabled: true },
+            { name: 'bmad-method', marketplace: 'bmad', enabled: false }];
+        const partial = await inspectCopilotBmad('.', run(market, plugins), find);
+        assert.deepEqual(partial.plugins, [
+            { name: 'bmad-core-tools', state: 'enabled' }, { name: 'bmad-method', state: 'disabled' },
+        ]);
+        assert.equal(partial.plan.command, 'copilot plugin enable bmad-method@bmad');
+        const missing = await inspectCopilotBmad('.', run([], []), find);
+        assert.equal(missing.marketplace, 'missing');
+        assert.ok(missing.plugins.every(plugin => plugin.state === 'missing'));
+        assert.equal(missing.plan.command, 'copilot plugin marketplace add bmad-code-org/bmad-plugins');
+        const noPlugins = await inspectCopilotBmad('.', run(market, []), find);
+        assert.equal(noPlugins.plan.command, 'copilot plugin install bmad-core-tools@bmad');
+        const noMethod = await inspectCopilotBmad('.', run(market, [plugins[0]]), find);
+        assert.equal(noMethod.plan.command, 'copilot plugin install bmad-method@bmad');
+        const collision = await inspectCopilotBmad('.', run([{ name: 'bmad', source: 'GitHub: other/repo' }], plugins), find);
+        assert.equal(collision.marketplace, 'conflict');
+        assert.equal(collision.plan.state, 'blocked');
+        const other = await inspectCopilotBmad('.', run(market, [{ name: 'bmad-method', enabled: true, source: 'installed' }]), find);
+        assert.equal(other.plugins[1].state, 'other-source');
+        assert.equal(other.plan.state, 'blocked');
+        const installed = await inspectCopilotBmad('.', run(market, plugins.map(plugin => ({ ...plugin, enabled: true }))), find);
+        assert.ok(installed.plugins.every(plugin => plugin.state === 'enabled'));
+        assert.equal(installed.plan.state, 'project-setup');
+    });
+
+    it('reports failed or unsupported inventory without treating it as missing', async () => {
+        const unavailable = await inspectCopilotBmad('.', async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); }, () => 'copilot');
+        assert.equal(unavailable.state, 'unavailable');
+        const invalid = await inspectCopilotBmad('.', async () => ({ stdout: '[{}]' }), () => 'copilot');
+        assert.equal(invalid.state, 'unavailable');
+        const missing = await inspectCopilotBmad('.', () => assert.fail('must not launch'), () => {
+            throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+        });
+        assert.equal(missing.state, 'unavailable');
+        const sync = inspectCopilotBmadSync('.', (file, args, options) => {
+            assert.equal(file, 'trusted-copilot');
+            assert.equal(options.shell, undefined);
+            assert.equal(args.at(-1), '--json');
+            return '[]';
+        }, () => 'trusted-copilot');
+        assert.equal(sync.plan.stage, 'register-marketplace');
+    });
+    it('never resolves a Copilot executable from the selected project or a relative PATH entry', () => {
+        const project = fixture(), user = fixture();
+        try {
+            const name = process.platform === 'win32' ? 'copilot.exe' : 'copilot';
+            project.write(name, 'untrusted');
+            user.write(name, 'host');
+            assert.equal(copilotExecutable(project.root, [project.root, '.', user.root].join(delimiter)),
+                realpathSync(join(user.root, name)));
+            assert.throws(() => copilotExecutable(project.root, [project.root, '.'].join(delimiter)), /not found/);
+        } finally { project.close(); user.close(); }
+    });
+    it('discovers only enabled, verified Copilot plugin skills without making disabled plugins available', () => {
+        const project = fixture(), user = fixture();
+        try {
+            const base = '.copilot/installed-plugins/bmad/bmad-method/skills';
+            user.write(`${base}/bmod-method/bmod.toml`, '[bmod]\ncode = "method"\nversion = "1"\nskills = ["bmad-agent-pm"]\n');
+            user.write(`${base}/bmod-method/roster.toml`, '[[members]]\ncode = "pm"\nname = "PM"\nskill = "bmad-agent-pm"\n');
+            user.write(`${base}/bmad-agent-pm/SKILL.md`, '---\nname: bmad-agent-pm\n---\n');
+            const copilot = { state: 'observed', marketplace: 'registered', plugins: [{ name: 'bmad-method', state: 'enabled' }] };
+            const provider = orchestrationProviders(project.root, { userHome: user.root, copilot })[0];
+            assert.equal(provider.modules[0].scope, 'user');
+            assert.equal(provider.modules[0].agents[0].available, true);
+            assert.equal(provider.capabilities[0].path, `${base}/bmad-agent-pm/SKILL.md`);
+            copilot.plugins[0].state = 'disabled';
+            assert.equal(orchestrationProviders(project.root, { userHome: user.root, copilot })[0].modules.length, 0);
+            copilot.plugins[0].state = 'enabled';
+            copilot.marketplace = 'conflict';
+            assert.equal(orchestrationProviders(project.root, { userHome: user.root, copilot })[0].capabilities.length, 0);
+        } finally { project.close(); user.close(); }
+    });
     it('exposes BMAD through the provider-neutral discovery snapshot contract', () => {
         const root = mkdtempSync(join(tmpdir(), 'bmad-provider-contract-'));
         try {
@@ -259,7 +344,7 @@ describe('BMAD provider discovery', () => {
     it('serves discovery only through the authenticated selected-project API', async () => {
         const f = fixture();
         f.write('.agents/skills/bmod-example/bmod.toml', '[bmod]\ncode = "example"\nversion = "1"\nskills = []\n');
-        const board = await createSpecServer({ root: f.root });
+        const board = await createSpecServer({ root: f.root, inspectCopilot: async () => ({ state: 'unavailable', reason: 'test' }) });
         try {
             const url = `http://127.0.0.1:${board.port}/api/orchestration/providers`;
             const denied = await fetch(url);
@@ -279,7 +364,7 @@ describe('BMAD provider discovery', () => {
         const sent = [];
         let block = false, release, entered;
         const ready = new Promise(resolve => { entered = resolve; });
-        const board = await createSpecServer({ root: f.root, send: async prompt => { sent.push(prompt); return true; },
+        const board = await createSpecServer({ root: f.root, inspectCopilot: async () => ({ state: 'unavailable', reason: 'test' }), send: async prompt => { sent.push(prompt); return true; },
             discoverChildren: async () => {
                 if (!block) return { children: [], note: null };
                 entered();

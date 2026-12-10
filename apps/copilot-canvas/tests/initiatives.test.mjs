@@ -10,6 +10,7 @@ import { createSpecServer } from '../com.github.copilot/extensions/speckit-compa
 import { saveBoardRecord } from '../com.github.copilot/extensions/speckit-companion/board-records.mjs';
 import { proposeInitiativeTeam, reconcileTeamInstruction, recordTeamInstructionDelivery, updateInitiativeTeam } from '../com.github.copilot/extensions/speckit-companion/initiatives.mjs';
 import { orchestrationProviders } from '../com.github.copilot/extensions/speckit-companion/orchestration.mjs';
+import { copilotSetupPlan } from '../com.github.copilot/extensions/speckit-companion/bmad-copilot.mjs';
 
 const coordinator = { sessionId: '01234567-89ab-cdef-0123-456789abcdef', name: 'Coordinator', url: 'ghapp://sessions/01234567-89ab-cdef-0123-456789abcdef' };
 const child = { sessionId: '11234567-89ab-cdef-0123-456789abcdef', name: 'Specialist', url: 'ghapp://sessions/11234567-89ab-cdef-0123-456789abcdef' };
@@ -33,7 +34,7 @@ it('routes only reviewed current Spec Kit actions through the initiative coordin
     const sent = [];
     let block = false, release, entered;
     const ready = new Promise(resolve => { entered = resolve; });
-    const board = await createSpecServer({ root, send: async prompt => { sent.push(prompt); return true; },
+    const board = await createSpecServer({ root, inspectCopilot: async () => ({ state: 'unavailable', reason: 'test' }), send: async prompt => { sent.push(prompt); return true; },
         discoverChildren: async () => {
             if (!block) return { children: [] };
             entered();
@@ -46,7 +47,7 @@ it('routes only reviewed current Spec Kit actions through the initiative coordin
     try {
         const inventory = await (await fetch(`${base}/api/orchestration/capabilities`, { headers })).json();
         const target = inventory.specKit.specs.find(item => item.id === 'specs/001-example');
-        assert.deepEqual(board.getOrchestrationCapabilities().specKit, inventory.specKit);
+        assert.deepEqual((await board.getOrchestrationCapabilities()).specKit, inventory.specKit);
         assert.ok(target.commands.includes('plan'));
         assert.ok(!target.commands.includes('tasks'));
         assert.ok(!target.commands.includes('taskstoissues'));
@@ -175,6 +176,22 @@ describe('durable initiative records', () => {
             assert.throws(() => claim(root, row), error => error.message.includes(lock) && /interrupted write/.test(error.message));
             assert.equal(getInitiative(root, row.id).state, 'requested');
             assert.equal(readFileSync(lock, 'utf8'), 'existing lock');
+        } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+
+    it('preserves a Copilot setup request and directs the coordinator through reviewed stages', () => {
+        const root = mkdtempSync(join(tmpdir(), 'bmad-setup-'));
+        try {
+            const row = createInitiative(root, { provider: 'bmad', title: 'Setup', goal: 'Set up BMAD', setupKind: 'bmad-copilot' });
+            assert.equal(getInitiative(root, row.id).setupKind, 'bmad-copilot');
+            const prompt = initiativePrompt(root, row, 'start');
+            assert.match(prompt, /copilot plugin marketplace list --json/);
+            assert.match(prompt, /copilot plugin install bmad-core-tools@bmad/);
+            assert.match(prompt, /copilot plugin install bmad-method@bmad/);
+            assert.match(prompt, /acknowledged exact setup decision/);
+            assert.match(prompt, /reconcile before retrying/i);
+            assert.match(prompt, /fresh session/);
+            assert.throws(() => createInitiative(root, { provider: 'other', title: 'Setup', goal: 'Setup', setupKind: 'bmad-copilot' }), /Invalid provider setup/);
         } finally { rmSync(root, { recursive: true, force: true }); }
     });
 
@@ -723,6 +740,60 @@ describe('durable initiative records', () => {
             assert.throws(() => beginInitiativeDecision(root, { ...ref(row), decisionId: replacementId, answerId }, 'runtime-1'), /source changed/);
             row = retireStaleInitiativeDecision(root, { ...ref(row), decisionId: replacementId }, 'runtime-1');
             assert.equal(row.decisions[1].status, 'stale');
+        } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+
+    it('requires a current canonical Copilot plan and approved preview before setup can start', () => {
+        const root = mkdtempSync(join(tmpdir(), 'copilot-setup-approval-'));
+        try {
+            const missing = { state: 'observed', marketplace: 'missing', plugins: [
+                { name: 'bmad-core-tools', state: 'missing' }, { name: 'bmad-method', state: 'missing' },
+            ] };
+            const registered = { ...missing, marketplace: 'registered' };
+            let current = missing;
+            const inspect = () => ({ ...current, plan: copilotSetupPlan(current) });
+            let row = claim(root, createInitiative(root, { provider: 'bmad', title: 'Setup', goal: 'Set up BMAD', setupKind: 'bmad-copilot' }));
+            const plan = copilotSetupPlan(current);
+            const preview = { ...plan, key: 'marketplace', capability: 'bmad', summary: 'Register marketplace' };
+            assert.throws(() => publishSetupDecision(root, { ...ref(row), ...preview, command: 'different command' }, 'runtime-1', inspect), /plan changed/);
+            row = publishSetupDecision(root, { ...ref(row), ...preview }, 'runtime-1', inspect);
+            const decisionId = row.decisions[0].id;
+            row = deliveredAnswer(root, { ...ref(row), decisionId, value: 'approve' });
+            const answerId = row.decisions[0].answer.id;
+            row = beginInitiativeDecision(root, { ...ref(row), decisionId, answerId }, 'runtime-1');
+            row = acknowledgeInitiativeDecision(root, { ...ref(row), decisionId, answerId, outcome: 'Approved.' }, 'runtime-1');
+            const dispatch = { capability: 'bmad', category: 'setup', stage: plan.stage, summary: preview.summary, setupDecisionId: decisionId };
+            current = registered;
+            assert.throws(() => queueDispatch(root, { ...ref(row), ...dispatch }, 'runtime-1', inspect), /plan changed/);
+            current = missing;
+            row = queueDispatch(root, { ...ref(row), ...dispatch }, 'runtime-1', inspect);
+            current = registered;
+            assert.throws(() => updateDispatch(root, { ...ref(row), dispatchId: row.dispatches[0].id,
+                state: 'allocated', session: child }, 'runtime-1', inspect), /plan changed/);
+            assert.equal(getInitiative(root, row.id).dispatches[0].state, 'queued');
+        } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+
+    it('never dispatches rejected Copilot setup and requires a specific project setup preview', () => {
+        const root = mkdtempSync(join(tmpdir(), 'copilot-setup-reject-'));
+        try {
+            const snapshot = { state: 'observed', marketplace: 'registered', plugins: [
+                { name: 'bmad-core-tools', state: 'enabled' }, { name: 'bmad-method', state: 'enabled' },
+            ] };
+            const inspect = () => ({ ...snapshot, plan: copilotSetupPlan(snapshot) });
+            let row = claim(root, createInitiative(root, { provider: 'bmad', title: 'Setup', goal: 'Set up BMAD', setupKind: 'bmad-copilot' }));
+            const plan = copilotSetupPlan(snapshot);
+            const preview = { ...plan, key: 'project', capability: 'bmad', summary: 'Set up this project',
+                effects: 'Create project configuration after reviewing its settings.', affected: ['_bmad/config.toml'] };
+            row = publishSetupDecision(root, { ...ref(row), ...preview }, 'runtime-1', inspect);
+            const decisionId = row.decisions[0].id;
+            row = deliveredAnswer(root, { ...ref(row), decisionId, value: 'reject' });
+            const answerId = row.decisions[0].answer.id;
+            row = beginInitiativeDecision(root, { ...ref(row), decisionId, answerId }, 'runtime-1');
+            row = acknowledgeInitiativeDecision(root, { ...ref(row), decisionId, answerId, outcome: 'Declined.' }, 'runtime-1');
+            assert.throws(() => queueDispatch(root, { ...ref(row), capability: 'bmad', category: 'setup',
+                stage: plan.stage, summary: preview.summary, setupDecisionId: decisionId }, 'runtime-1', inspect), /approval/);
+            assert.equal(getInitiative(root, row.id).dispatches.length, 0);
         } finally { rmSync(root, { recursive: true, force: true }); }
     });
 

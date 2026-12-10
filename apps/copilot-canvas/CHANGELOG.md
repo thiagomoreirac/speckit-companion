@@ -7,7 +7,7 @@ Changes to the **Copilot app canvas** are listed here. It is versioned on its ow
 ### Added
 
 - **Direct a team.** Review assignments, configure member guidance, inspect outputs and reconcile uncertain work in Chief of Staff.
-- **Coordinate initiatives.** Inspect BMAD capabilities, review setup previews and local decisions, and track coordinator work and artifact drift without blind setup retries.
+- **Coordinate initiatives.** Inspect BMAD and Copilot plugin state, review setup previews and local decisions, and track work without blind setup retries.
 - **Converge from the board.** Check an implemented or completed spec against its code. <!-- area: copilot-app -->
 - **Run and review without chat commands.** Run isolated phases, resume specs, refine notes, and answer revision-checked questions alongside scoped decisions.
 - **Configure workflows and review artifacts.** Search integrations, switch hooks, compare revisions, preview outputs, create diagrams or wireframes, and adjust supported settings.

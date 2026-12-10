@@ -63,7 +63,8 @@ export function createChiefOfStaffPage({ api, el, panel, root, sendResult, openD
             setup.disabled = true;
             try {
                 const result = await api('/api/initiatives/create', { provider: provider.provider, title: 'BMAD setup assessment',
-                    goal: 'Assess BMAD installation and project setup for this repository; request review before changing it.', confirmed: true });
+                    goal: 'Set up BMAD for Copilot and this project; inspect the installation and request review before changing it.',
+                    setupKind: 'bmad-copilot', confirmed: true });
                 if (sendResult && !result.deliveryError) await sendResult(result, 'BMAD setup assessment');
                 await open();
                 status.textContent = result.deliveryError ? `Setup assessment recorded, but delivery is uncertain: ${result.deliveryError} Reconcile the allocation before retrying.` :
@@ -93,7 +94,7 @@ export function createChiefOfStaffPage({ api, el, panel, root, sendResult, openD
                     status.textContent = `${error.message} Check the initiative list before retrying.`;
                 } finally { start.disabled = false; }
             },
-        }, needsSetup ? 'Request setup assessment' : 'Request coordinator');
+        }, 'Request coordinator');
         const cards = initiatives.map(item => {
             const team = item.teamWorkspace || item.team?.length || item.teamProposal ? views.map(view => {
                 if (!view.render) return el('p', { role: 'status' }, `${view.name} view unavailable: ${view.error}`);
@@ -305,20 +306,27 @@ export function createChiefOfStaffPage({ api, el, panel, root, sendResult, openD
         content.replaceChildren(...[
             el('section', {}, el('h3', {}, 'Initiatives'), cards.length ? el('ul', { class: 'decision-list' }, ...cards) : el('p', {}, 'No initiatives in this repository.'),
                 el('h4', {}, 'Start an initiative'), el('div', { class: 'chief-form' }, el('label', {}, 'Title', title), el('label', {}, 'Intended outcome', goal)),
-                el('p', {}, needsSetup ? 'This requests a coordinator to assess setup. Installation requires a reviewed decision; no files are changed by this request.' :
+                el('p', {}, needsSetup ? 'The coordinator will inspect setup before starting team work. Installation requires a reviewed decision; this request changes no files.' :
                     'This requests a dedicated coordinator. Provider setup and session ownership must be verified before work starts.'),
                 el('label', {}, confirmed, ' I reviewed the goal and request a coordinator.'), el('div', { class: 'ecosystem-actions' }, start)),
             el('section', {}, el('h3', {}, 'BMAD'), el('p', {}, statusLabels[provider.status] ?? 'Unknown status'),
                 el('p', {}, provider.note),
+                provider.copilot?.state === 'observed' ? el('div', {}, el('h4', {}, 'Copilot CLI plugins'),
+                    el('p', {}, `BMAD marketplace: ${provider.copilot.marketplace}`),
+                    el('ul', {}, provider.copilot.plugins.map(plugin => el('li', {}, `${plugin.name}: ${plugin.state}`))),
+                    provider.copilot.plan?.state === 'blocked' ? el('p', { role: 'status' }, provider.copilot.plan.reason) :
+                        provider.copilot.plan ? el('p', {}, 'Next setup stage: ', el('code', {}, provider.copilot.plan.command)) : null,
+                    el('p', {}, 'This is the canvas host CLI inventory, not proof that this session loaded the skills or that project setup is complete.')) :
+                    provider.copilot ? el('p', { role: 'status' }, provider.copilot.reason) : null,
                 provider.scopeWarning ? el('p', {}, 'Project and user installations are both present; skills may shadow one another.') : null,
-                needsSetup ? el('div', {}, el('p', {}, 'Request an assessment for the selected project. Installation or repair requires a separate reviewed decision.'),
+                el('div', {}, el('p', {}, 'Request setup for the selected project. The coordinator reviews each required installation or repair stage before changing anything.'),
                     el('details', {}, el('summary', {}, 'Setup scope and prerequisites'),
                         el('p', {}, 'Target project: ', el('code', {}, selectedRoot)),
                         el('p', {}, 'The official provider documents Node.js 22 or later, npm, Git and uv as prerequisites; this assessment has not checked them.'),
                         el('p', {}, 'Project skills and _bmad configuration may be affected. The coordinator must inspect the actual installation and preview exact files and changes before asking for approval.'),
                         el('p', {}, 'Existing project and personal settings must be preserved. Optional modules, migrations and upgrades are not authorized by this assessment.'),
                         el('a', { href: 'https://docs.bmad-method.org/start/install-bmad/', target: '_blank', rel: 'noopener noreferrer' }, 'Official installation guidance')),
-                    el('label', {}, setupConfirmed, ' I request a setup assessment.'), el('div', { class: 'ecosystem-actions' }, setup)) : null),
+                    el('label', {}, setupConfirmed, ' I request a setup assessment.'), el('div', { class: 'ecosystem-actions' }, setup))),
             el('section', {}, el('h3', {}, 'Project capabilities'),
                 el('p', {}, `Business Plans: ${inventory.businessPlan.count}`),
                 openBusinessPlan ? el('button', { type: 'button', class: 'btn btn-quiet', onclick: openBusinessPlan }, 'Open Business Plan') : '',

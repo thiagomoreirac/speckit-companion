@@ -214,6 +214,31 @@ describe('Chief of Staff discovery page', () => {
         const created = calls.find(call => call.path === '/api/initiatives/create');
         assert.equal(created.body.title, 'BMAD setup assessment');
         assert.match(created.body.goal, /request review before changing/);
+        assert.equal(created.body.setupKind, 'bmad-copilot');
+    });
+
+    it('shows host plugin status and offers setup even when project skills are already present', async () => {
+        const panel = element('div');
+        const page = createChiefOfStaffPage({
+            panel, el: element, root: () => '/project',
+            api: async path => {
+                if (path === '/api/orchestration/providers') return { root: '/project', providers: [{
+                    provider: 'bmad', status: 'unverified', note: '', modules: [], issues: [], capabilities: [],
+                    copilot: { state: 'observed', marketplace: 'registered', plugins: [
+                        { name: 'bmad-core-tools', state: 'enabled' }, { name: 'bmad-method', state: 'missing' },
+                    ] },
+                }] };
+                if (path === '/api/initiatives') return { root: '/project', initiatives: [] };
+                return { root: '/project', businessPlan: { count: 0 }, packages: [] };
+            },
+        });
+        await page.open();
+        const flatten = node => Array.isArray(node) ? node.flatMap(flatten) :
+            node && typeof node === 'object' ? [node, ...(node.children ?? []).flatMap(flatten)] : [node];
+        const nodes = flatten(panel);
+        assert.ok(nodes.includes('bmad-core-tools: enabled'));
+        assert.ok(nodes.includes('bmad-method: missing'));
+        assert.ok(nodes.some(node => node?.tag === 'button' && node.children.includes('Request setup assessment')));
     });
 
     it('sends only the selected, reviewed Business Plan action for the current project', async () => {

@@ -92,8 +92,8 @@ function moduleDetails(root, scope, skillsPath, name, issues, budget) {
     return { agents, routes };
 }
 
-function scanScope(root, scope, modules, capabilities, issues, budget) {
-    for (const skillsPath of ROOTS) {
+function scanScope(root, scope, modules, capabilities, issues, budget, roots = ROOTS) {
+    for (const skillsPath of roots) {
         let directory;
         try { directory = checkedPath(root, skillsPath, 'directory'); }
         catch (error) { issues.push({ scope, path: skillsPath, message: error.message }); continue; }
@@ -176,7 +176,7 @@ function scanScope(root, scope, modules, capabilities, issues, budget) {
     }
 }
 
-export function discoverBmad(projectRoot, { userHome = homedir() } = {}) {
+export function discoverBmad(projectRoot, { userHome = homedir(), copilot } = {}) {
     const root = realpathSync(projectRoot);
     const modules = [], capabilities = [], issues = [];
     const budget = { declarations: 0, details: 0 };
@@ -184,7 +184,17 @@ export function discoverBmad(projectRoot, { userHome = homedir() } = {}) {
     if (userHome) {
         try {
             const home = realpathSync(userHome);
-            if (home !== root) scanScope(home, 'user', modules, capabilities, issues, budget);
+            if (home !== root) {
+                const pluginRoots = copilot?.state === 'observed' && copilot.marketplace === 'registered'
+                    ? (copilot.plugins ?? []).filter(plugin => ['bmad-core-tools', 'bmad-method'].includes(plugin.name) && plugin.state === 'enabled')
+                        .map(plugin => `.copilot/installed-plugins/bmad/${plugin.name}/skills`) : [];
+                scanScope(home, 'user', modules, capabilities, issues, budget, [...ROOTS, ...pluginRoots]);
+                for (const path of pluginRoots) {
+                    if (!modules.some(module => module.path.startsWith(`${path}/`))) {
+                        issues.push({ scope: 'user', path, message: 'Enabled Copilot plugin metadata was not found in the default user installation. Inspect the active host configuration.' });
+                    }
+                }
+            }
         } catch (error) {
             issues.push({ scope: 'user', path: 'user home', message: `User installation scope could not be inspected: ${error.message}` });
         }
