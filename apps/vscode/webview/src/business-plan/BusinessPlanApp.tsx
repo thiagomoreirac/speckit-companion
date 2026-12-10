@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
     ApprovalStatus,
     BusinessPlanGateId,
@@ -25,6 +25,8 @@ export interface BusinessPlanNotice {
 }
 
 export interface BusinessPlanAppProps {
+    surface?: 'workspace' | 'canvas' | 'integrations';
+    onOpenIntegrations?: () => void;
     payload: BusinessPlanPayload | null;
     notice: BusinessPlanNotice | null;
     onDismissNotice: () => void;
@@ -32,6 +34,8 @@ export interface BusinessPlanAppProps {
 }
 
 export function BusinessPlanApp({
+    surface = 'workspace',
+    onOpenIntegrations,
     payload,
     notice,
     onDismissNotice,
@@ -40,6 +44,15 @@ export function BusinessPlanApp({
     const [activeTab, setActiveTab] = useState<BusinessPlanTabId>(payload?.initialTab ?? 'overview');
     const [selectedPhaseFilter, setSelectedPhaseFilter] = useState<BusinessPlanPhaseId | 'all'>('all');
     const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+    const canvas = surface !== 'workspace';
+    const previousPlan = useRef(payload?.activePlanPath);
+
+    useEffect(() => {
+        if (previousPlan.current === payload?.activePlanPath) return;
+        previousPlan.current = payload?.activePlanPath;
+        setSelectedNodeId(null);
+        setSelectedPhaseFilter('all');
+    }, [payload?.activePlanPath]);
 
     useEffect(() => {
         if (payload?.initialTab) {
@@ -177,6 +190,28 @@ export function BusinessPlanApp({
     };
 
     const catalogUrl = `${DEFAULT_CATALOG_URL}/tree/main/examples/consuming-project`;
+    const catalogPanel = (
+        <CatalogIntegrationPanel
+            setupOnly={canvas}
+            catalog={payload.catalog}
+            workflowRun={payload.workflowRun}
+            commandSpellings={payload.commandSpellings}
+            onConfigureAuth={() => send({ type: 'configureAuth' })}
+            onRegisterCatalog={(source) => send({ type: 'registerCatalog', source })}
+            onInstallBundle={() => send({ type: 'installBundle' })}
+            onRunWorkflow={handleRunWorkflow}
+            onRunStep={(id) => handleRunStep(id)}
+            onOpenCatalogRepo={() => send({ type: 'openExternal', url: catalogUrl })}
+            onCreateDemoPlan={() => send({ type: 'createDemoPlan' })}
+        />
+    );
+
+    if (surface === 'integrations') {
+        return <div class="bp-shell">
+            {notice && <div class={`bp-notice bp-notice-${notice.tone}`} role="status">{notice.text}</div>}
+            {catalogPanel}
+        </div>;
+    }
 
     return (
         <div class="bp-shell">
@@ -184,7 +219,7 @@ export function BusinessPlanApp({
                 <div class="bp-header-left">
                     <div class="bp-title-row">
                         <span class="bp-brand-kicker">SPECKIT BUSINESS PLAN</span>
-                        {payload.plans.length > 1 ? (
+                        {!canvas && payload.plans.length > 1 ? (
                             <select
                                 class="bp-plan-select"
                                 aria-label="Select business plan"
@@ -227,15 +262,18 @@ export function BusinessPlanApp({
                                     : `${validation.errorCount} validation ${validation.errorCount === 1 ? 'error' : 'errors'}`}
                             </span>
                         )}
-                        <span class={`bp-status-badge ${payload.catalog.bundleReady ? 'is-pass' : 'is-warning'}`}>
+                        {!canvas && <span class={`bp-status-badge ${payload.catalog.bundleReady ? 'is-pass' : 'is-warning'}`}>
                             {payload.catalog.bundleReady
                                 ? `Bundle ${payload.catalog.bundleId} ready`
                                 : `Catalog bundle ${payload.catalog.installedCount}/${payload.catalog.totalComponents}`}
-                        </span>
+                        </span>}
                     </div>
                 </div>
 
                 <div class="bp-header-actions">
+                    {canvas && <button type="button" class="bp-btn bp-btn-ghost bp-btn-sm" onClick={onOpenIntegrations}>
+                        Set up in Workflow Builder → Integrations
+                    </button>}
                     {payload.activePlanPath && (
                         <>
                             <button
@@ -271,6 +309,25 @@ export function BusinessPlanApp({
                     </button>
                 </div>
             </header>
+
+            {canvas && (
+                <section class="bp-plan-library" aria-label="Business plan versions">
+                    <h2 class="bp-subheading">Plans &amp; versions</h2>
+                    <p>Separate plans and revisions found in this workspace. Select a file to view its workflow and traceability.</p>
+                    {payload.plans.length ? <ul class="bp-plan-list">
+                        {payload.plans.map(plan => <li key={plan.filePath}>
+                            <button type="button" class={`bp-plan-entry ${plan.filePath === payload.activePlanPath ? 'is-selected' : ''}`}
+                                aria-pressed={plan.filePath === payload.activePlanPath}
+                                onClick={() => send({ type: 'selectPlan', filePath: plan.filePath })}>
+                                <strong>{plan.title}</strong>
+                                <span class="bp-plan-path">{plan.filePath}</span>
+                                <span>{plan.summary}</span>
+                                <span>{plan.approvalStatus} · {plan.coveredStages}/{plan.totalStages} stages · {plan.parseError ? 'Unable to parse' : plan.validationPassed ? 'Validation passing' : `${plan.errorCount} validation errors`}</span>
+                            </button>
+                        </li>)}
+                    </ul> : <p>No saved plans or revisions yet. Create a starter plan below.</p>}
+                </section>
+            )}
 
             {notice && (
                 <div class={`bp-notice bp-notice-${notice.tone}`} role="status">
@@ -311,10 +368,15 @@ export function BusinessPlanApp({
                         <p class="bp-onboarding-copy">
                             No <code>traceability.json</code> business plan graph was found in{' '}
                             <strong>{payload.workspaceName}</strong> yet. Start with a clean starter plan,
-                            import the 16-stage <code>consuming-project</code> demo from{' '}
+                            {canvas ? 'or explore the demo to learn the workflow.' : <>import the 16-stage <code>consuming-project</code> demo from{' '}
                             <code>{payload.catalog.catalogRepo}</code>, or install the{' '}
-                            <code>{payload.catalog.bundleId}</code> bundle directly.
+                            <code>{payload.catalog.bundleId}</code> bundle directly.</>}
                         </p>
+                        {canvas && <ol class="bp-start-guide">
+                            <li><strong>Create a starter plan.</strong> You name the problem and sponsor; Companion creates its traceability file.</li>
+                            <li><strong>Start Discovery.</strong> You supply source evidence and constraints; the assistant frames the plan and records gaps.</li>
+                            <li><strong>Review each phase.</strong> Follow Plan, Strategy, Delivery and Outcomes below; you own approval decisions and real outcome evidence.</li>
+                        </ol>}
 
                         <div class="bp-onboarding-actions">
                             <button
@@ -331,28 +393,17 @@ export function BusinessPlanApp({
                             >
                                 Create Starter Business Plan
                             </button>
-                            <button
+                            {!canvas && <button
                                 type="button"
                                 class="bp-btn bp-btn-ghost"
                                 onClick={() => setActiveTab('catalog')}
                             >
                                 Configure speckit-catalog Integration
-                            </button>
+                            </button>}
                         </div>
                     </div>
 
-                    <CatalogIntegrationPanel
-                        catalog={payload.catalog}
-                        workflowRun={payload.workflowRun}
-                        commandSpellings={payload.commandSpellings}
-                        onConfigureAuth={() => send({ type: 'configureAuth' })}
-                        onRegisterCatalog={(source) => send({ type: 'registerCatalog', source })}
-                        onInstallBundle={() => send({ type: 'installBundle' })}
-                        onRunWorkflow={handleRunWorkflow}
-                        onRunStep={(id) => handleRunStep(id)}
-                        onOpenCatalogRepo={() => send({ type: 'openExternal', url: catalogUrl })}
-                        onCreateDemoPlan={() => send({ type: 'createDemoPlan' })}
-                    />
+                    {!canvas && catalogPanel}
                 </main>
             ) : (
                 <>
@@ -401,6 +452,7 @@ export function BusinessPlanApp({
                     </section>
 
                     <PipelineStepper
+                        guided={canvas}
                         activePhase={activeSummary?.currentPhase ?? 'plan'}
                         selectedPhaseFilter={selectedPhaseFilter}
                         countsByKind={countsByKind}
@@ -446,7 +498,7 @@ export function BusinessPlanApp({
                                 {validation ? `${kpis.checksPassed}/${kpis.checksTotal}` : '—'}
                             </span>
                         </button>
-                        <button
+                        {!canvas && <button
                             type="button"
                             role="tab"
                             aria-selected={activeTab === 'catalog'}
@@ -459,7 +511,7 @@ export function BusinessPlanApp({
                             >
                                 {payload.catalog.installedCount}/{payload.catalog.totalComponents}
                             </span>
-                        </button>
+                        </button>}
                     </nav>
 
                     <main class={`bp-workspace ${selectedNode ? 'has-inspector' : ''}`}>
@@ -498,20 +550,7 @@ export function BusinessPlanApp({
                                 />
                             )}
 
-                            {activeTab === 'catalog' && (
-                                <CatalogIntegrationPanel
-                                    catalog={payload.catalog}
-                                    workflowRun={payload.workflowRun}
-                                    commandSpellings={payload.commandSpellings}
-                                    onConfigureAuth={() => send({ type: 'configureAuth' })}
-                                    onRegisterCatalog={(source) => send({ type: 'registerCatalog', source })}
-                                    onInstallBundle={() => send({ type: 'installBundle' })}
-                                    onRunWorkflow={handleRunWorkflow}
-                                    onRunStep={(id) => handleRunStep(id)}
-                                    onOpenCatalogRepo={() => send({ type: 'openExternal', url: catalogUrl })}
-                                    onCreateDemoPlan={() => send({ type: 'createDemoPlan' })}
-                                />
-                            )}
+                            {activeTab === 'catalog' && !canvas && catalogPanel}
                         </div>
 
                         {selectedNode && (

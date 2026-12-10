@@ -186,6 +186,7 @@ const toolsToggle = $('board-tools-toggle');
 const specsReturn = $('specs-return');
 const reportButtons = [...document.querySelectorAll('[data-report-kind]')];
 const settingsPage = createSettingsPage({ api, el, root: () => state.snapshot?.root,
+    includeField: field => !field.key.startsWith('speckit.businessPlan.'),
     saved: () => { if (!els.projectPanel.hidden) refreshProjectFiles(); } });
 const ecosystem = createEcosystemView({
     api, el, root: () => state.snapshot?.root, notify: toast, sendResult: reportSend,
@@ -2274,7 +2275,7 @@ workflowIntegrationsView.addEventListener('click', () => showWorkflowView('integ
 bindBoardTool(els.workflowToggle, els.workflowPanel, () => showWorkflowView(workflowView));
 
 function businessPlanUrl() {
-    const query = new URLSearchParams({ token });
+    const query = new URLSearchParams({ token, surface: 'canvas' });
     if (state.snapshot?.root) query.set('root', state.snapshot.root);
     if (forcedTheme) query.set('theme', forcedTheme);
     return `/business-plan?${query}`;
@@ -2297,6 +2298,11 @@ window.addEventListener('message', (event) => {
     if (event.data?.type === 'speckit-canvas:open-settings') {
         showBoardPanel(settingsPanel);
         settingsPage.open();
+    }
+    if (event.source === els.businessPlanFrame.contentWindow && event.data?.type === 'speckit-canvas:open-integrations') {
+        showBoardPanel(els.workflowPanel);
+        showWorkflowView('integrations');
+        workflowIntegrationsView.focus();
     }
 });
 if (params.get('view') === 'business-plan') {

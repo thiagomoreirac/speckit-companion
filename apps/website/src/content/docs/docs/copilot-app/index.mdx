@@ -35,6 +35,14 @@ When the agent creates a spec, writes `plan.md` or ticks a task, the board updat
 
 You can also drive the board from the chat. Ask "which specs are still open?" or "show me the export spec" and the board follows.
 
+## Business plans and versions
+
+Open **Business Plan** to browse **Plans & versions**: separate plans and revisions stored as traceability files in the selected workspace, not Git history or automatic snapshots. Each entry shows its path, summary, approval state, stage coverage and validation result. Select an entry to view that file's workflow, dossier and traceability chain. Create another starter plan to keep a separate revision rather than overwrite an existing one.
+
+Start with **Discovery**, then follow **Plan**, **Strategy**, **Delivery** and **Outcomes**. Each phase explains the evidence and decisions you supply, the assistant's work and the available commands. Recorded step states come from workflow runs; existing nodes do not prove a step finished or a review was approved. Human review gates remain explicit approval decisions.
+
+Business-plan extension configuration, bundle installation, authentication and private catalog registration live in **Workflow Builder → Integrations**. Expand **Business Plan extension, bundle and private catalog** for setup, graph discovery paths and the catalog source; use **Installed packages → Configure** for the installed extension's supported project settings. Authoring commands and review gates stay on the Business Plan page.
+
 ## Answer and review in the canvas
 
 Open **Needs your input** in the header for Companion clarification questions and required spec or plan reviews. Each request names its spec and paused command, explains the decision, and presents choices with tradeoffs. Recommendations are marked but never selected for you. Choose an option or **Something else**, add your answer, and press **Send answer and continue**. A review shows the spec or plan beside **Approve and continue** and **Request changes**; describe the changes when rejecting the current draft.

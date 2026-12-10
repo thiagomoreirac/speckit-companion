@@ -310,7 +310,7 @@ export function readLatestBusinessPlanRun(
 
         const inputs = readJsonSafe(path.join(runDir, 'inputs.json'));
         const inputGraph = typeof inputs?.graph === 'string' ? inputs.graph : undefined;
-        if (graphPath && inputGraph && path.normalize(inputGraph) !== path.normalize(graphPath)) {
+        if (graphPath && (!inputGraph || path.normalize(inputGraph) !== path.normalize(graphPath))) {
             continue;
         }
 
