@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { digest, projectDirectory, projectPath } from './vendor/work-evidence.mjs';
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
-const MAX_BYTES = 64 * 1024;
-const areas = new Set(['bug-triage', 'idea-triage', 'product-updates', 'routine-drafts', 'delivery', 'coordinator']);
+export const MAX_BOARD_RECORD_BYTES = 64 * 1024;
+const areas = new Set(['bug-triage', 'idea-triage', 'product-updates', 'routine-drafts', 'delivery', 'coordinator', 'initiatives', 'initiative-history']);
 
 function directory(area) {
     if (!areas.has(area)) throw new Error('Unknown board record type.');
@@ -26,7 +26,7 @@ export function boardRecord(root, area, id) {
         if (lstatSync(join(root, name), { throwIfNoEntry: false })) throw new Error('The board record is not a regular repository file.');
         return null;
     }
-    if (lstatSync(file).size > MAX_BYTES) throw new Error('This board record is too large to open.');
+    if (lstatSync(file).size > MAX_BOARD_RECORD_BYTES) throw new Error('This board record is too large to open.');
     const raw = readFileSync(file, 'utf8');
     const value = JSON.parse(raw);
     if (!value || value.schema !== 1 || value.id !== id) throw new Error('This board record has an unsupported format.');
@@ -53,7 +53,7 @@ export function saveBoardRecord(root, area, id, fields, expected) {
     try {
         writeFileSync(lock, '', { flag: 'wx' });
     } catch (error) {
-        if (error.code === 'EEXIST') throw new Error('Another writer is updating this record. Reload before trying again.');
+        if (error.code === 'EEXIST') throw new Error(`A record lock is present at ${lock}. Another writer may be active, or an interrupted write may need inspection before retrying.`);
         throw error;
     }
     try {
@@ -62,7 +62,7 @@ export function saveBoardRecord(root, area, id, fields, expected) {
         }
         const value = { ...fields, schema: 1, id };
         const raw = `${JSON.stringify(value, null, 2)}\n`;
-        if (Buffer.byteLength(raw) > MAX_BYTES) throw new Error('This board record exceeds the storage limit.');
+        if (Buffer.byteLength(raw) > MAX_BOARD_RECORD_BYTES) throw new Error('This board record exceeds the storage limit.');
         const temp = join(folder, `.${randomBytes(12).toString('hex')}.tmp`);
         writeFileSync(temp, raw, { flag: 'wx' });
         try {

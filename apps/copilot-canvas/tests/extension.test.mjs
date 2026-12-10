@@ -1,12 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANVAS_DESCRIPTION, OPEN_NOTE, SYSTEM_RULE } from '../com.github.copilot/extensions/speckit-companion/prompts.mjs';
 import { rootSelection } from '../com.github.copilot/extensions/speckit-companion/workspace.mjs';
 import { INPUT_REQUEST_RULE } from '../com.github.copilot/extensions/speckit-companion/input-requests.mjs';
+import { createInitiative } from '../com.github.copilot/extensions/speckit-companion/initiatives.mjs';
 
 // extension.mjs joins a Copilot session on import, so it is loaded once against the stub SDK (tests/sdk-stub) and we read what it registered.
 async function loadExtension() {
@@ -79,6 +81,108 @@ describe('how the board learns that a chat turn started and ended', () => {
 });
 
 describe('Companion canvas input actions', () => {
+    it('binds team proposals to the claimed coordinator and does not permit unapproved dispatches', async () => {
+        const [canvas] = (await loadExtension()).canvases;
+        const root = mkdtempSync(join(tmpdir(), 'canvas-ext-team-'));
+        const module = join(root, '.agents', 'skills', 'bmod-example');
+        const skill = join(root, '.agents', 'skills', 'bmad-analyst');
+        mkdirSync(module, { recursive: true });
+        mkdirSync(skill, { recursive: true });
+        writeFileSync(join(module, 'bmod.toml'), '[bmod]\ncode = "example"\nversion = "1"\nskills = ["bmad-analyst"]\n');
+        writeFileSync(join(module, 'roster.toml'), '[[members]]\ncode = "analyst"\nskill = "bmad-analyst"\n');
+        writeFileSync(join(skill, 'SKILL.md'), '---\nname: bmad-analyst\n---\n');
+        const ctx = { instanceId: 'team-actions', session: { workingDirectory: root }, input: null };
+        const action = (name, input, sessionId) => canvas.actions.find(row => row.name === name).handler({ ...ctx, input, sessionId });
+        const opened = await canvas.open(ctx);
+        try {
+            const requested = createInitiative(root, { provider: 'bmad', title: 'Outcome', goal: 'Deliver work', teamWorkspace: true });
+            const owner = { sessionId: '01234567-89ab-cdef-0123-456789abcdef', name: 'Owner',
+                url: 'ghapp://sessions/01234567-89ab-cdef-0123-456789abcdef' };
+            const claimed = await action('claim_initiative', { id: requested.id, revision: requested.revision, owner }, 'runtime-owner');
+            await assert.rejects(async () => action('queue_initiative_dispatch', {
+                id: claimed.id, revision: claimed.revision, capability: 'bmad-analyst', summary: 'Research',
+            }, 'runtime-owner'), /approval/);
+            const { providers } = await action('get_orchestration_capabilities', {}, 'runtime-owner');
+            const member = providers[0].modules[0].agents[0].identity;
+            const url = new URL(opened.url);
+            const added = await fetch(`${url.origin}/api/initiatives/team`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'x-speckit-token': url.searchParams.get('token') },
+                body: JSON.stringify({ expectedRoot: root, id: claimed.id, revision: claimed.revision, action: 'add', member }),
+            });
+            assert.equal(added.status, 200);
+            const row = (await added.json()).initiative;
+            const proposal = { id: row.id, revision: row.revision, summary: 'Plan',
+                assignments: [{ member, capability: 'bmad-analyst', summary: 'Research' }] };
+            await assert.rejects(async () => action('propose_initiative_team', proposal, 'other-runtime'), /Only the claimed/);
+            const proposed = await action('propose_initiative_team', proposal, 'runtime-owner');
+            assert.equal(proposed.decisions.at(-1).kind, 'team-proposal');
+            await assert.rejects(async () => action('queue_initiative_dispatch', {
+                id: proposed.id, revision: proposed.revision, member, capability: 'bmad-analyst', summary: 'Research',
+            }, 'runtime-owner'), /approval/);
+        } finally { await canvas.onClose(ctx); rmSync(root, { recursive: true, force: true }); }
+    });
+
+    it('binds a recovered managed allocation to the invoking runtime', async () => {
+        const [canvas] = (await loadExtension()).canvases;
+        const root = mkdtempSync(join(tmpdir(), 'canvas-ext-recovery-'));
+        const ctx = { instanceId: 'initiative-recovery', session: { workingDirectory: root }, input: null };
+        const action = (name, input, sessionId) => canvas.actions.find(row => row.name === name).handler({ ...ctx, input, sessionId });
+        await canvas.open(ctx);
+        try {
+            const proof = 'a'.repeat(64);
+            const requested = createInitiative(root, { provider: 'bmad', title: 'Outcome', goal: 'Deliver work',
+                managedAllocation: true, allocationProofHash: createHash('sha256').update(proof).digest('hex') });
+            const recovered = await action('recover_initiative_allocation', { id: requested.id, revision: requested.revision, proof }, 'allocated-runtime');
+            await assert.rejects(async () => action('claim_initiative', { id: recovered.id, revision: recovered.revision }, 'different-runtime'), /recorded allocated runtime/);
+            const claimed = await action('claim_initiative', { id: recovered.id, revision: recovered.revision }, 'allocated-runtime');
+            assert.equal(claimed.ownerRuntimeId, 'allocated-runtime');
+        } finally { await canvas.onClose(ctx); rmSync(root, { recursive: true, force: true }); }
+    });
+
+    it('binds initiative mutations to the claiming runtime, not the reported app session', async () => {
+        const [canvas] = (await loadExtension()).canvases;
+        const root = mkdtempSync(join(tmpdir(), 'canvas-ext-initiative-'));
+        const ctx = { instanceId: 'initiative-actions', session: { workingDirectory: root }, input: null };
+        const action = (name, input, sessionId) => canvas.actions.find(row => row.name === name).handler({ ...ctx, input, sessionId });
+        await canvas.open(ctx);
+        try {
+            const requested = createInitiative(root, { provider: 'bmad', title: 'Outcome', goal: 'Deliver work' });
+            const owner = { sessionId: '01234567-89ab-cdef-0123-456789abcdef', name: 'Reported owner',
+                url: 'ghapp://sessions/01234567-89ab-cdef-0123-456789abcdef' };
+            const claimed = await action('claim_initiative', { id: requested.id, revision: requested.revision, owner }, 'runtime-owner');
+            await assert.rejects(async () => action('queue_initiative_dispatch', {
+                id: claimed.id, revision: claimed.revision, capability: 'bmad-build', summary: 'Build',
+            }, '01234567-89ab-cdef-0123-456789abcdef'), /Only the claimed coordinator runtime/);
+            const queued = await action('queue_initiative_dispatch', {
+                id: claimed.id, revision: claimed.revision, capability: 'bmad-build', summary: 'Build',
+            }, 'runtime-owner');
+            assert.equal(queued.dispatches[0].state, 'queued');
+        } finally { await canvas.onClose(ctx); rmSync(root, { recursive: true, force: true }); }
+    });
+
+    it('only lets the claimed runtime publish a setup preview', async () => {
+        const [canvas] = (await loadExtension()).canvases;
+        const root = mkdtempSync(join(tmpdir(), 'canvas-ext-setup-'));
+        const ctx = { instanceId: 'initiative-setup', session: { workingDirectory: root }, input: null };
+        const action = (name, input, sessionId) => canvas.actions.find(row => row.name === name).handler({ ...ctx, input, sessionId });
+        await canvas.open(ctx);
+        try {
+            const requested = createInitiative(root, { provider: 'bmad', title: 'Setup', goal: 'Assess provider' });
+            const owner = { sessionId: '01234567-89ab-cdef-0123-456789abcdef', name: 'Owner',
+                url: 'ghapp://sessions/01234567-89ab-cdef-0123-456789abcdef' };
+            const claimed = await action('claim_initiative', { id: requested.id, revision: requested.revision, owner }, 'runtime-owner');
+            const preview = { id: claimed.id, revision: claimed.revision, key: 'install', capability: 'bmad',
+                stage: 'install', summary: 'Install', scope: 'project', command: 'installer',
+                effects: 'Add files', affected: ['.agents/skills'] };
+            await assert.rejects(async () => action('publish_setup_decision', preview, 'other-runtime'), /Only the claimed/);
+            const published = await action('publish_setup_decision', preview, 'runtime-owner');
+            assert.equal(published.decisions[0].status, 'pending');
+            assert.match(published.decisions[0].context, /installer/);
+            assert.deepEqual(published.decisions[0].options.map(option => option.value), ['approve', 'reject']);
+            assert.equal(published.dispatches.length, 0);
+        } finally { await canvas.onClose(ctx); rmSync(root, { recursive: true, force: true }); }
+    });
+
     it('publishes a question, reads the exact saved answer and acknowledges it without taking over native prompts', async () => {
         const config = await loadExtension();
         assert.equal(config.onUserInputRequest, undefined);

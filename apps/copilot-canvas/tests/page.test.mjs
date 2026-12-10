@@ -647,6 +647,52 @@ describe('board page', { concurrency: false }, async () => {
         }
     });
 
+    it('browses business plan revisions and moves setup and configuration to Integrations', async (t) => {
+        if (skipWithoutChrome(t)) return;
+        const project = temp('canvas-bp-guidance-');
+        mkdirSync(join(project, '.specify'), { recursive: true });
+        const requests = [];
+        const server = await createSpecServer({ root: project, send: async prompt => { requests.push(prompt); return true; } });
+        const view = await browser.newPage({ viewport: { width: 1120, height: 820 } });
+        const post = message => fetch(`http://127.0.0.1:${server.port}/api/business-plan`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'x-speckit-token': server.token },
+            body: JSON.stringify({ ...message, expectedRoot: project }),
+        });
+        try {
+            await post({ type: 'createNewPlan', title: 'First Revision' });
+            await post({ type: 'createNewPlan', title: 'Second Revision' });
+            await view.goto(`${server.url}&view=business-plan`);
+            const plan = view.frameLocator('#business-plan-frame');
+            await plan.getByRole('heading', { name: 'Plans & versions' }).waitFor();
+            assert.equal(await plan.locator('.bp-plan-entry').count(), 2);
+            assert.equal(await plan.getByText('PRIVATE CATALOG INTEGRATION', { exact: true }).count(), 0);
+            await plan.locator('.bp-plan-entry').filter({ hasText: 'business-plans/first-revision/' }).click();
+            await plan.locator('.bp-plan-entry[aria-pressed="true"]').filter({ hasText: 'business-plans/first-revision/' }).waitFor();
+            await plan.getByRole('button', { name: 'Start: Discovery', exact: true }).click();
+            await plan.getByRole('status').filter({ hasText: 'Sent' }).waitFor();
+            assert.match(requests.at(-1), /graph=business-plans\/first-revision\/traceability\.json/);
+            await plan.getByRole('button', { name: 'Set up in Workflow Builder' }).click();
+            await view.locator('#integrations-panel').waitFor({ state: 'visible' });
+            await view.getByText('Business Plan extension, bundle and private catalog', { exact: true }).click();
+            const setup = view.frameLocator('iframe[title="Business Plan integration setup"]');
+            await setup.getByRole('button', { name: 'Register 5 Catalog Indexes' }).waitFor();
+            assert.equal(await setup.getByText('Run Guided Workflow', { exact: true }).count(), 0);
+            const paths = view.getByLabel('Business plan graph paths', { exact: true });
+            await paths.fill('["business-plans/**/traceability.json"]');
+            await view.locator('#business-plan-settings-save').click();
+            await view.locator('#business-plan-settings-status').filter({ hasText: 'Changes saved' }).waitFor();
+            assert.deepEqual(JSON.parse(readFileSync(join(project, '.vscode', 'settings.json'), 'utf8'))['speckit.businessPlan.graphPaths'],
+                ['business-plans/**/traceability.json']);
+            await setup.getByRole('button', { name: 'Register 5 Catalog Indexes' }).click();
+            await setup.getByRole('status').filter({ hasText: 'Sent catalog registration' }).waitFor();
+            assert.match(requests.at(-1), /specify bundle catalog add/);
+        } finally {
+            await view.close();
+            await server.close();
+            rmSync(project, { recursive: true, force: true });
+        }
+    });
+
     it('adapts New business plan to the installed business-plan bundle workflow', async (t) => {
         if (skipWithoutChrome(t)) return;
         const project = temp('canvas-bp-bundle-intake-');

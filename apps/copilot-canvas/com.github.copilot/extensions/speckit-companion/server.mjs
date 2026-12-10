@@ -33,6 +33,9 @@ import { coordinatedSession, dedicatedWorkHandoff } from './work-handoff.mjs';
 import { deliveryLedgerForSnapshot, deliveryRecoveryPrompt, listDeliveryLedger, readDeliveryRecord, reconcileDeliveryRecord, recoverDeliverySession } from './delivery-ledger.mjs';
 import { readAutonomyPolicy, resolveAutonomyRequest } from './autonomy-policy.mjs';
 import { coordinatorInventory, coordinatorSnapshot, coordinatorGraph, saveCoordinatorConfiguration, requestCoordinator, claimCoordinator, changeCoordinatorScope, reconcileCoordinator, repinCoordinator, coordinatorPrompt } from './coordinator.mjs';
+import { orchestrationCapabilities, orchestrationProviders } from './orchestration.mjs';
+import { acknowledgeInitiativeDecision, answerInitiativeDecision, beginInitiativeDecision, claimInitiative, createInitiative, getInitiative, getInitiativeHistory, initiativePrompt, listInitiatives, publishInitiativeDecision, publishSetupDecision, queueDispatch, reauthorizeSetupDispatch, reconcileInitiativeDecision, recordInitiativeAllocation, recordInitiativeDecisionDelivery, recoverInitiativeAllocation, referenceInitiativeArtifact, reopenInitiative, retireStaleInitiativeDecision, retryDispatch, updateDispatch, updateInitiative } from './initiatives.mjs';
+import { proposeInitiativeTeam, readInitiativeArtifact, readInitiativeEvidence, reconcileTeamInstruction, recordTeamInstructionDelivery, updateInitiativeTeam, validateTeamInstructionTarget } from './initiatives.mjs';
 import { cloudGateInbox, decisionReconcilePrompt } from './cloud-gates.mjs';
 import { listInputRequests, inputRequestDetail, publishInputRequest, answerInputRequest, acknowledgeInputResponse, refreshInputRequest } from './input-requests.mjs';
 import { ALL_SORT_MODES, comparators } from './vendor/specs-sort.mjs';
@@ -48,6 +51,13 @@ const ASSETS = {
     '/decisions.js': ['decisions.js', 'text/javascript; charset=utf-8'],
     '/input-requests.js': ['input-requests.js', 'text/javascript; charset=utf-8'],
     '/coordinator.js': ['coordinator.js', 'text/javascript; charset=utf-8'],
+    '/chief-of-staff.js': ['chief-of-staff.js', 'text/javascript; charset=utf-8'],
+    '/team-plan.js': ['team-plan.js', 'text/javascript; charset=utf-8'],
+    '/team-activity.js': ['team-activity.js', 'text/javascript; charset=utf-8'],
+    '/team-member.js': ['team-member.js', 'text/javascript; charset=utf-8'],
+    '/team-roster.js': ['team-roster.js', 'text/javascript; charset=utf-8'],
+    '/team-recovery.js': ['team-recovery.js', 'text/javascript; charset=utf-8'],
+    '/team-decisions.js': ['team-decisions.js', 'text/javascript; charset=utf-8'],
     '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
     '/viewer.css': ['../vendor/viewer.css', 'text/css; charset=utf-8'],
     '/states-select.mjs': ['../vendor/states-select.mjs', 'text/javascript; charset=utf-8'],
@@ -101,7 +111,7 @@ function tokenMatches(given, expected) {
  * `send(prompt)` puts a prompt into the agent chat; it resolves to false when there is no session (dev mode).
  * `checkoutWriter` (null for none) is the context writer outside the workspace; `quietMs`, `ceilingMs` and the clock `now` bound a sent step with no word from the session.
  */
-export async function createSpecServer({ root, workingDirectory = root, sessionId = null, instanceId = null, manual = false, bound = null, coordinatedSessions = [], saveCoordinatedSessions, dedicatedWork, discoverChildren, childPollMs = 0, specDirs, saveRoot, clearRoot, linkedDraft, readSortMode, saveSortMode, discoverWorktrees = listWorktrees, browseFolder = pickFolder, openTerminal, send = async () => false, log = () => {}, checkoutWriter, quietMs = QUIET_MS, ceilingMs = CEILING_MS, now = Date.now }) {
+export async function createSpecServer({ root, workingDirectory = root, sessionId = null, instanceId = null, manual = false, bound = null, coordinatedSessions = [], saveCoordinatedSessions, dedicatedWork, discoverChildren, canCreateManagedSession, createManagedSession, childPollMs = 0, specDirs, saveRoot, clearRoot, linkedDraft, readSortMode, saveSortMode, discoverWorktrees = listWorktrees, browseFolder = pickFolder, openTerminal, send = async () => false, log = () => {}, checkoutWriter, quietMs = QUIET_MS, ceilingMs = CEILING_MS, now = Date.now }) {
     const canonical = directory => {
         try {
             return realpathSync.native(directory);
@@ -155,6 +165,7 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         decisionsTimer: null,
         coordinatorTimer: null,
         pendingCoordinator: null,
+        initiativeTimer: null,
         sortModes: new Map(),
     };
 
@@ -582,6 +593,7 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         clearTimeout(state.deliveryTimer);
         clearTimeout(state.decisionsTimer);
         clearTimeout(state.coordinatorTimer);
+        clearTimeout(state.initiativeTimer);
         for (const watcher of state.watchers) watcher.close();
         state.watchers.clear();
         state.root = nextRoot;
@@ -778,6 +790,10 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
                 }
                 emit('coordinator-changed', { root: state.root });
             }, DEBOUNCE_MS);
+        });
+        watchSpecDir('.speckit-companion/initiatives', () => {
+            clearTimeout(state.initiativeTimer);
+            state.initiativeTimer = setTimeout(() => emit('initiatives-changed', { root: state.root }), DEBOUNCE_MS);
         });
         watchSpecDir('.vscode', (_event, name) => {
             if (name != null && String(name) !== 'settings.json') return;
@@ -1010,16 +1026,96 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         return targetSessionId;
     }
 
-    async function deliver(spec, command, prompt, instructionsFile = null) {
+    async function deliver(spec, command, prompt, instructionsFile = null, explicitTarget = null) {
         assertSettingsValid();
         if (state.root !== state.workingDirectory) {
             prompt += `\n\nRepository directory: ${JSON.stringify(state.root)}. Run this request in that repository; resolve all relative spec, command and instruction-file paths from that directory, not the chat working directory.`;
             if (instructionsFile) instructionsFile = resolve(state.root, instructionsFile);
         }
-        const targetSessionId = dispatchTarget();
+        const targetSessionId = explicitTarget ?? dispatchTarget();
         const sent = await send(prompt, targetSessionId);
         emit('run', { spec, command, prompt, instructionsFile, targetSessionId, sent, at: new Date().toISOString() });
         return { prompt, instructionsFile, targetSessionId, sent };
+    }
+
+    function initiativeSpecKit() {
+        const issues = [];
+        const settings = settingsFor();
+        const errors = settingsErrors();
+        if (errors.length) return { specs: [], issues: [{ path: '.vscode/settings.json', message: errors.join(' ') }] };
+        const workflows = projectWorkflows(settings);
+        const specs = buildSnapshot(state.root, state.specDirs).specs.flatMap(spec => {
+            if (!spec.files.spec) return [];
+            const path = `${spec.id}/${spec.files.spec}`;
+            try {
+                if (state.workflowAssignments.has(spec.id)) throw new Error('The workflow is still being saved. Refresh before requesting work.');
+                if (state.workflowErrors.has(spec.id)) throw new Error(state.workflowErrors.get(spec.id));
+                const unavailable = workflowProblem(spec, settings);
+                if (unavailable) throw new Error(unavailable);
+                const file = projectPath(state.root, path);
+                if (!file || lstatSync(file).size > 1024 * 1024) throw new Error('Specification is unavailable or exceeds the review size limit.');
+                const bytes = readFileSync(file);
+                if (bytes.length > 1024 * 1024) throw new Error('Specification exceeds the review size limit.');
+                const workflow = workflows.find(item => item.name === spec.workflow);
+                const steps = workflow ? customSteps(workflow) : {};
+                const set = commandSetFor(state.root, spec.workflow);
+                const commands = availableCommands(set).filter(command => !['taskstoissues', 'mark-complete'].includes(command)).filter(command => {
+                    if (workflow && STEP_COMMANDS.includes(command) && !steps[command]) return false;
+                    const spelling = resolveCommand(state.root, command, set, settings.commandFormat);
+                    return Boolean(steps[command] || spelling.registered || spelling.instructions);
+                });
+                return [{ id: spec.id, title: spec.title, path, revision: createHash('sha256').update(bytes).digest('hex'), commands }];
+            } catch (error) {
+                issues.push({ path, message: error.message });
+                return [];
+            }
+        });
+        return { specs, issues };
+    }
+
+    function validateInitiativeSelection(row, action, input) {
+        if (action === 'business-plan') {
+            if (input.confirmed !== true) throw new Error('Review and confirm the Business Plan action before requesting it.');
+            const plan = orchestrationCapabilities(state.root, businessPlanHost.summary(state.root)).businessPlan;
+            if (!plan.commands.some(command => command.id === input.commandId) ||
+                !plan.targets.some(target => target.path === input.graphPath && target.revision === input.graphRevision)) {
+                throw Object.assign(new Error('The Business Plan action or its reviewed graph changed. Refresh before requesting work.'), { status: 409 });
+            }
+        }
+        if (action === 'provider-capability') {
+            if (input.confirmed !== true) throw new Error('Review and confirm the provider capability before requesting it.');
+            const provider = orchestrationProviders(state.root).find(item => item.provider === row.provider);
+            if (!provider?.capabilities.some(item => item.id === input.capabilityId && item.scope === input.scope &&
+                item.path === input.path && item.revision === input.capabilityRevision)) {
+                throw Object.assign(new Error('The provider capability changed or is unavailable. Refresh before requesting work.'), { status: 409 });
+            }
+        }
+        if (action === 'spec-kit') {
+            if (input.confirmed !== true) throw new Error('Review and confirm the Spec Kit action before requesting it.');
+            const spec = initiativeSpecKit().specs.find(item => item.id === input.specId && item.path === input.specPath &&
+                item.revision === input.specRevision && item.commands.includes(input.commandId));
+            if (!spec) throw Object.assign(new Error('The specification or selected command changed. Refresh before requesting work.'), { status: 409 });
+        }
+    }
+
+    async function deliverInitiative(row, action, input = {}, suffix = '', validate = () => {}) {
+        const sourceRoot = state.root;
+        let target = null;
+        validateInitiativeSelection(row, action, input);
+        validate();
+        const runtimeId = row.ownerRuntimeId ?? row.allocation?.runtimeId;
+        if (runtimeId && discoverChildren) {
+            const result = await discoverChildren();
+            if (result.children?.some(child => child.sessionId === runtimeId)) target = runtimeId;
+        }
+        if (state.root !== sourceRoot || state.workingDirectory !== sourceRoot || state.bound ||
+            getInitiative(sourceRoot, row.id).revision !== row.revision) {
+            throw Object.assign(new Error('The initiative or repository changed. Reload before sending the request.'), { status: 409 });
+        }
+        validateInitiativeSelection(row, action, input);
+        validate();
+        const prompt = `${initiativePrompt(sourceRoot, row, action, input, Boolean(target))}${suffix}`;
+        return { ...await deliver(null, `initiative ${action}`, prompt, null, target), route: target ? 'coordinator' : 'session-relay' };
     }
 
     function intakeTarget(id) {
@@ -1535,6 +1631,10 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         const { pathname } = url;
 
         if (req.method === 'GET' && pathname === '/api/snapshot') return sendJson(res, 200, snapshot());
+        if (req.method === 'GET' && pathname === '/api/orchestration/providers') return sendJson(res, 200, { root: state.root, providers: orchestrationProviders(state.root) });
+        if (req.method === 'GET' && pathname === '/api/orchestration/capabilities') {
+            return sendJson(res, 200, orchestrationCapabilities(state.root, businessPlanHost.summary(state.root), initiativeSpecKit()));
+        }
         if (req.method === 'GET' && pathname === '/api/business-plans') return sendJson(res, 200, businessPlanHost.summary(state.root));
         if (req.method === 'GET' && pathname === '/api/settings') return sendJson(res, 200, { ...inspectSettings(state.root), terminalAvailable: Boolean(openTerminal) && state.root === state.workingDirectory && !state.bound });
         if (req.method === 'GET' && pathname === '/api/project-files') return sendJson(res, 200, { root: state.root, groups: projectFiles.list(state.root, settingsFor()) });
@@ -1571,6 +1671,10 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         if (req.method === 'GET' && pathname === '/api/decisions') return sendJson(res, 200, {
             ...cloudGateInbox(state.root),
             adrPromotions: previewDecisionPromotions(state.root),
+            initiativeDecisions: listInitiatives(state.root).flatMap(row => (row.decisions ?? []).map(decision => ({
+                ...decision, initiativeId: row.id, initiativeTitle: row.title, initiativeRevision: row.revision, initiativeState: row.state,
+            }))),
+            canAnswerInitiative: state.root === state.workingDirectory && !state.bound,
             canHandoff: state.root === state.workingDirectory || Boolean(state.bound?.sessionId),
         });
         if (req.method === 'GET' && pathname === '/api/decisions/promotions') return sendJson(res, 200, {
@@ -1712,10 +1816,131 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
                 specs: state.snapshot.specs.map(spec => ({ id: spec.id, title: spec.title, status: spec.status, steps: spec.steps, done: spec.done })),
                 autonomyPolicy: readAutonomyPolicy(state.root) });
         }
+        if (req.method === 'GET' && pathname === '/api/initiatives') {
+            return sendJson(res, 200, { root: state.root, initiatives: listInitiatives(state.root) });
+        }
+        if (req.method === 'GET' && pathname === '/api/initiatives/history') {
+            return sendJson(res, 200, { root: state.root, archive: getInitiativeHistory(state.root, url.searchParams.get('id'), url.searchParams.get('archive')) });
+        }
+        if (req.method === 'GET' && pathname === '/api/initiatives/evidence') {
+            return sendJson(res, 200, { root: state.root, evidence: readInitiativeEvidence(state.root,
+                url.searchParams.get('id'), url.searchParams.get('dispatchId')) });
+        }
+        if (req.method === 'GET' && pathname === '/api/initiatives/artifact') {
+            return sendJson(res, 200, { root: state.root, artifact: readInitiativeArtifact(state.root,
+                url.searchParams.get('id'), url.searchParams.get('path')) });
+        }
 
         if (req.method === 'POST') {
             const body = await readJson(req, ['/api/workflow', '/api/business-plan', '/api/project-files/save', '/api/spec-file/save', '/api/settings', '/api/coordinator/save'].includes(pathname) ? 1024 * 1024 : ['/api/report/create', '/api/project-files/create', '/api/reports/triage', '/api/work/apply-idea'].includes(pathname) ? 256 * 1024 : BODY_LIMIT);
             if (body.expectedRoot !== undefined && body.expectedRoot !== state.root) throw new Error('The repository changed. Refresh the board and try again.');
+            if (pathname === '/api/initiatives/team') {
+                if (body.expectedRoot !== state.root || state.root !== state.workingDirectory || state.bound) throw new Error('Open Chief of Staff in the source repository session.');
+                if (body.action === 'retry-instruction') throw Object.assign(new Error('Reconcile uncertain instruction delivery before requesting another instruction.'), { status: 409 });
+                const sourceRoot = state.root;
+                let row = updateInitiativeTeam(sourceRoot, body);
+                if (body.action !== 'instruction' || body.scope !== 'assignment') return sendJson(res, 200, { initiative: row });
+                const instruction = row.instructions.at(-1);
+                let result, deliveryError;
+                try {
+                    result = await deliverInitiative(row, 'instruction', { instructionId: instruction.id }, '',
+                        () => validateTeamInstructionTarget(sourceRoot, row, instruction.id));
+                } catch (error) {
+                    result = { sent: false };
+                    deliveryError = error.message;
+                }
+                const deliveryState = deliveryError || (result.sent && result.route !== 'coordinator')
+                    ? 'uncertain' : result.sent ? 'delivered' : 'failed';
+                try {
+                    const current = getInitiative(sourceRoot, row.id);
+                    row = recordTeamInstructionDelivery(sourceRoot, { id: row.id, revision: current.revision,
+                        instructionId: instruction.id, state: deliveryState });
+                } catch (error) {
+                    try {
+                        row = getInitiative(sourceRoot, row.id);
+                        const latest = row.instructions.find(item => item.id === instruction.id);
+                        if (!latest || latest.state === 'requested') {
+                            deliveryError = `${deliveryError ? `${deliveryError} ` : ''}Delivery result could not be recorded: ${error.message}`;
+                        } else {
+                            deliveryError = undefined;
+                        }
+                    } catch (reloadError) {
+                        deliveryError = `${deliveryError ? `${deliveryError} ` : ''}Delivery result could not be recorded: ${error.message}. Latest state unavailable: ${reloadError.message}`;
+                    }
+                }
+                return sendJson(res, 200, { ...result, ...(deliveryError ? { deliveryError } : {}), initiative: row });
+            }
+            if (pathname === '/api/initiatives/answer') {
+                if (body.expectedRoot !== state.root || state.root !== state.workingDirectory || state.bound) throw new Error('Answer from the source repository session.');
+                if (body.confirmed !== true) throw new Error('Review and confirm the decision before answering.');
+                const answerRoot = state.root;
+                let row = answerInitiativeDecision(answerRoot, body);
+                const decision = row.decisions.find(item => item.id === body.decisionId);
+                const suffix = `\n\nA human answered initiative decision ${JSON.stringify(decision.id)} with answer ID ${JSON.stringify(decision.answer.id)}. The owning coordinator must read the stored answer, begin its application, apply it, then acknowledge it. Do not treat delivery as acknowledgment.`;
+                let result, deliveryError;
+                try { result = await deliverInitiative(row, 'resume', {}, suffix); }
+                catch (error) { result = { sent: false }; deliveryError = error.message; }
+                try {
+                    const current = getInitiative(answerRoot, row.id);
+                    row = recordInitiativeDecisionDelivery(answerRoot, { id: row.id, revision: current.revision,
+                        decisionId: decision.id, answerId: decision.answer.id,
+                        status: deliveryError ? 'uncertain' : result.sent ? 'sent' : 'not-sent' });
+                } catch (error) {
+                    deliveryError = `${deliveryError ? `${deliveryError} ` : ''}Delivery result could not be recorded: ${error.message}`;
+                }
+                return sendJson(res, 200, { ...result, ...(deliveryError ? { deliveryError } : {}), initiative: row });
+            }
+            if (pathname === '/api/initiatives/create' || pathname === '/api/initiatives/action') {
+                if (body.expectedRoot !== state.root || state.root !== state.workingDirectory || state.bound) throw new Error('Open Chief of Staff in the source repository session.');
+                let row;
+                let action = body.action;
+                if (pathname.endsWith('/create')) {
+                    if (body.confirmed !== true || !orchestrationProviders(state.root).some(provider => provider.provider === body.provider)) {
+                        throw new Error('Review and confirm the initiative and its provider.');
+                    }
+                    const sourceRoot = state.root;
+                    const managed = Boolean(createManagedSession && canCreateManagedSession && await canCreateManagedSession());
+                    if (state.root !== sourceRoot || state.workingDirectory !== sourceRoot || state.bound) throw new Error('The repository changed. Refresh before starting.');
+                    const allocationProof = managed ? randomBytes(32).toString('hex') : null;
+                    row = createInitiative(sourceRoot, { ...body, managedAllocation: managed,
+                        allocationProofHash: allocationProof ? createHash('sha256').update(allocationProof).digest('hex') : null });
+                    if (managed) {
+                        try {
+                            const created = await createManagedSession(initiativePrompt(sourceRoot, row, 'start', { allocationProof }, true), sourceRoot);
+                            try {
+                                row = recordInitiativeAllocation(sourceRoot, { id: row.id, revision: row.revision, runtimeId: created?.sessionId });
+                            } catch (error) {
+                                const current = getInitiative(sourceRoot, row.id);
+                                if (!created?.sessionId || current.allocation?.runtimeId !== created.sessionId) throw error;
+                                row = current;
+                            }
+                        } catch (error) {
+                            return sendJson(res, 200, { sent: false, deliveryError: `Coordinator allocation is uncertain: ${error.message}`, initiative: row });
+                        }
+                        try {
+                            const prompt = `Allocation receipt recorded for initiative ${row.id}. Read get_initiative and claim only if your runtime is the recorded allocation.`;
+                            const sent = await send(prompt, row.allocation.runtimeId);
+                            return sendJson(res, 200, { sent, prompt, targetSessionId: row.allocation.runtimeId, route: 'coordinator',
+                                ...(!sent ? { deliveryError: 'The allocated coordinator did not receive notification. Reconcile before continuing.' } : {}), initiative: row });
+                        } catch (error) {
+                            return sendJson(res, 200, { sent: false, deliveryError: `Coordinator allocated, but notification is uncertain: ${error.message}`, initiative: row });
+                        }
+                    }
+                    action = 'start';
+                } else {
+                    if (body.action === 'instruction') throw new Error('Save assignment instructions through the team action.');
+                    row = getInitiative(state.root, body.id);
+                    if (row.revision !== body.revision) throw Object.assign(new Error('The initiative changed. Reload before acting.'), { status: 409 });
+                    if (row.state === 'stopped' || (row.state === 'completed' && body.action !== 'reopen')) throw new Error('This initiative is closed.');
+                }
+                let result;
+                try { result = await deliverInitiative(row, action, body); }
+                catch (error) {
+                    if (action !== 'start') throw error;
+                    return sendJson(res, 200, { sent: false, deliveryError: error.message, initiative: row });
+                }
+                return sendJson(res, 200, { ...result, initiative: row });
+            }
             if (['/api/coordinator/save', '/api/coordinator/scope', '/api/coordinator/action'].includes(pathname)) {
                 if (body.expectedRoot !== state.root) throw new Error('Reload Coordinator for the selected repository.');
                 if (pathname.endsWith('/scope')) return sendJson(res, 200, changeCoordinatorScope(state.root, body, coordinatorInventory(state.root, state.snapshot.specs)));
@@ -2228,6 +2453,28 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         getAutonomyPolicy: () => ({ root: state.root, ...readAutonomyPolicy(state.root) }),
         getCoordinator: () => ({ root: state.root, ...coordinatorSnapshot(state.root), autonomyPolicy: readAutonomyPolicy(state.root) }),
         changeCoordinatorScope: input => changeCoordinatorScope(state.root, input, coordinatorInventory(state.root, state.snapshot.specs)),
+        getInitiative: id => ({ root: state.root, initiative: getInitiative(state.root, id) }),
+        getInitiativeHistory: (id, archive) => ({ root: state.root, archive: getInitiativeHistory(state.root, id, archive) }),
+        getOrchestrationCapabilities: () => {
+            return { ...orchestrationCapabilities(state.root, businessPlanHost.summary(state.root), initiativeSpecKit()), providers: orchestrationProviders(state.root) };
+        },
+        claimInitiative: (input, runtimeId) => claimInitiative(state.root, input, runtimeId),
+        recoverInitiativeAllocation: (input, runtimeId) => recoverInitiativeAllocation(state.root, input, runtimeId),
+        updateInitiative: (input, runtimeId) => updateInitiative(state.root, input, runtimeId),
+        reopenInitiative: (input, runtimeId) => reopenInitiative(state.root, input, runtimeId),
+        queueInitiativeDispatch: (input, runtimeId) => queueDispatch(state.root, input, runtimeId),
+        proposeInitiativeTeam: (input, runtimeId) => proposeInitiativeTeam(state.root, input, runtimeId),
+        reconcileTeamInstruction: (input, runtimeId) => reconcileTeamInstruction(state.root, input, runtimeId),
+        publishSetupDecision: (input, runtimeId) => publishSetupDecision(state.root, input, runtimeId),
+        reauthorizeSetupDispatch: (input, runtimeId) => reauthorizeSetupDispatch(state.root, input, runtimeId),
+        retryInitiativeDispatch: (input, runtimeId) => retryDispatch(state.root, input, runtimeId),
+        updateInitiativeDispatch: (input, runtimeId) => updateDispatch(state.root, input, runtimeId),
+        publishInitiativeDecision: (input, runtimeId) => publishInitiativeDecision(state.root, input, runtimeId),
+        beginInitiativeDecision: (input, runtimeId) => beginInitiativeDecision(state.root, input, runtimeId),
+        acknowledgeInitiativeDecision: (input, runtimeId) => acknowledgeInitiativeDecision(state.root, input, runtimeId),
+        reconcileInitiativeDecision: (input, runtimeId) => reconcileInitiativeDecision(state.root, input, runtimeId),
+        referenceInitiativeArtifact: (input, runtimeId) => referenceInitiativeArtifact(state.root, input, runtimeId),
+        retireStaleInitiativeDecision: (input, runtimeId) => retireStaleInitiativeDecision(state.root, input, runtimeId),
         claimCoordinator: (input, runtimeId) => claimCoordinator(state.root, input, runtimeId),
         reconcileCoordinator: (input, runtimeId) => reconcileCoordinator(state.root, input, runtimeId),
         repinCoordinator: (input, runtimeId) => repinCoordinator(state.root, input, runtimeId),
@@ -2277,6 +2524,7 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
             clearTimeout(state.deliveryTimer);
             clearTimeout(state.decisionsTimer);
             clearTimeout(state.coordinatorTimer);
+            clearTimeout(state.initiativeTimer);
             for (const timer of state.retries) clearTimeout(timer);
             for (const watcher of state.watchers) watcher.close();
             for (const client of state.clients) client.end();

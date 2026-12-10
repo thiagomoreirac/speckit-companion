@@ -191,6 +191,61 @@ code {
   align-items: center;
   justify-content: center;
 }
+.bp-plan-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: var(--space-3);
+  list-style: none;
+  padding: 0;
+  max-height: 320px;
+  overflow: auto;
+}
+.bp-plan-entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  height: 100%;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  color: var(--text-body);
+  text-align: left;
+  font: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.bp-plan-entry.is-selected {
+  border-color: var(--accent);
+}
+.bp-plan-entry:hover {
+  background: var(--bg-hover);
+}
+.bp-plan-entry:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.bp-plan-path {
+  font-family: var(--font-mono);
+}
+.bp-workflow-guide {
+  padding: var(--space-4);
+  color: var(--text-body);
+}
+.bp-guided-steps {
+  display: grid;
+  gap: var(--space-3);
+  padding-left: var(--space-5);
+}
+.bp-guided-steps p {
+  margin: var(--space-2) 0;
+}
+.bp-start-guide {
+  display: grid;
+  gap: var(--space-3);
+  color: var(--text-body);
+}
 .bp-loading-card {
   padding: var(--space-4) var(--space-5);
   border: 1px solid var(--border);

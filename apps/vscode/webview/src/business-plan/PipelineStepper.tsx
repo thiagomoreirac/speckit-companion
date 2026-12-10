@@ -12,6 +12,7 @@ import {
 } from '../../../src/protocol/businessPlan';
 
 export interface PipelineStepperProps {
+    guided?: boolean;
     activePhase: BusinessPlanPhaseId;
     selectedPhaseFilter: BusinessPlanPhaseId | 'all';
     countsByKind: Record<string, number>;
@@ -39,6 +40,7 @@ function commandsForPhase(phase: BusinessPlanPhaseId): BusinessPlanCommandSpec[]
 }
 
 export function PipelineStepper({
+    guided = false,
     activePhase,
     selectedPhaseFilter,
     countsByKind,
@@ -48,14 +50,22 @@ export function PipelineStepper({
     onRunStep,
     onAnswerGate,
 }: PipelineStepperProps) {
-    const displayPhase: BusinessPlanPhaseId =
-        selectedPhaseFilter === 'all' ? activePhase : selectedPhaseFilter;
-    const displayPhaseMeta = BUSINESS_PLAN_PHASES.find((p) => p.id === displayPhase) ?? BUSINESS_PLAN_PHASES[0];
-    const phaseCommands = commandsForPhase(displayPhase);
-
+    const nextCommand = BUSINESS_PLAN_COMMANDS.find(command =>
+        !workflowRun?.steps.some(step => step.id === command.workflowStepId && step.state === 'done'));
     const pausedGateMeta = workflowRun?.pausedAt
         ? BUSINESS_PLAN_PHASES.find((p) => p.gateId === workflowRun.pausedAt)
         : undefined;
+    const currentPhase = guided ? pausedGateMeta?.id ?? nextCommand?.phase ?? activePhase : activePhase;
+    const displayPhase: BusinessPlanPhaseId =
+        selectedPhaseFilter === 'all' ? currentPhase : selectedPhaseFilter;
+    const displayPhaseMeta = BUSINESS_PLAN_PHASES.find((p) => p.id === displayPhase) ?? BUSINESS_PLAN_PHASES[0];
+    const phaseCommands = commandsForPhase(displayPhase);
+    const guidance: Record<BusinessPlanPhaseId, string> = {
+        plan: 'You provide the sponsor, problem, constraints and source evidence. The assistant runs discovery and drafts the plan. You review the plan before strategy.',
+        strategy: 'You provide baselines, targets, budget and tradeoffs. The assistant drafts objectives, initiatives, business cases and the roadmap. You approve priorities and commitments.',
+        delivery: 'You confirm scope and acceptance criteria. The assistant derives epics, PRDs, specifications, technical plans and tasks from the approved roadmap.',
+        outcomes: 'You provide verified delivery and measurement evidence. The assistant checks traceability and compares outcomes with targets. You review the results.',
+    };
 
     return (
         <section class="bp-stepper-section" aria-label="Business plan workflow phases">
@@ -77,12 +87,37 @@ export function PipelineStepper({
                 )}
             </div>
 
+            {guided && (
+                <div class="bp-workflow-guide">
+                    <h2 class="bp-subheading">{workflowRun?.pausedAt ? 'Review required before continuing' : workflowRun ? 'Continue your workflow' : 'Start with Discovery'}</h2>
+                    <p>{guidance[displayPhase]}</p>
+                    <p>Stage coverage shows artifacts present, not step completion or human approval. Run status below comes from the recorded workflow.</p>
+                    {!workflowRun?.pausedAt && nextCommand && (
+                        <button type="button" class="bp-btn bp-btn-primary bp-btn-sm" onClick={() => onRunStep(nextCommand.id)}>
+                            {workflowRun ? 'Next recorded step' : 'Start'}: {nextCommand.label}
+                        </button>
+                    )}
+                    <ol class="bp-guided-steps" aria-label={`${displayPhaseMeta.shortLabel} step guide`}>
+                        {phaseCommands.map(command => {
+                            const recorded = workflowRun?.steps.find(step => step.id === command.workflowStepId);
+                            return <li key={command.id}>
+                                <strong>{command.label}</strong> <span>{recorded?.state ?? 'Not recorded'}</span>
+                                <p>{command.description}</p>
+                                <button type="button" class="bp-btn bp-btn-secondary bp-btn-xs"
+                                    disabled={Boolean(workflowRun?.pausedAt)}
+                                    onClick={() => onRunStep(command.id)}>Run {command.label}</button>
+                            </li>;
+                        })}
+                    </ol>
+                </div>
+            )}
+
             <div class="bp-phases-rail" role="tablist" aria-label="Business plan phases">
                 {BUSINESS_PLAN_PHASES.map((phase, idx) => {
                     const nodeCount = countPhaseNodes(phase, countsByKind);
                     const coverage = phaseStageCoverage(phase, countsByKind);
-                    const isSelected = selectedPhaseFilter === phase.id;
-                    const isActive = activePhase === phase.id;
+                    const isSelected = guided ? displayPhase === phase.id : selectedPhaseFilter === phase.id;
+                    const isActive = currentPhase === phase.id;
                     const isComplete = coverage.filled === coverage.total && nodeCount > 0;
                     const gatePaused =
                         workflowRun?.pausedAt !== undefined &&
@@ -176,7 +211,7 @@ export function PipelineStepper({
                 </div>
             )}
 
-            <div class="bp-phase-actions-bar">
+            {!guided && <div class="bp-phase-actions-bar">
                 <span class="bp-phase-actions-label">
                     {displayPhaseMeta.label} actions:
                 </span>
@@ -197,7 +232,7 @@ export function PipelineStepper({
                         );
                     })}
                 </div>
-            </div>
+            </div>}
         </section>
     );
 }

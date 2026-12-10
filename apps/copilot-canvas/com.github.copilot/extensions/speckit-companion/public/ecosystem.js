@@ -1,3 +1,5 @@
+import { createSettingsPage } from './settings.js';
+
 export function createEcosystemView({ el, api, root, notify, sendResult, openSpec, startSpec, startWork, openWork, openReport }) {
     function button(label, run) {
         return el('button', { class: 'btn btn-quiet', type: 'button', onclick: async event => {
@@ -205,6 +207,31 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
                 notify(result.outcome);
             };
             const actions = [];
+            const planSettings = el('section', { id: 'business-plan-settings-panel', class: 'settings-panel' },
+                el('form', { id: 'business-plan-settings-form' },
+                    el('h4', { id: 'business-plan-settings-title', tabindex: '-1' }, 'Business Plan configuration'),
+                    el('p', {}, 'Graph discovery and catalog source settings are saved to .vscode/settings.json.'),
+                    el('p', { id: 'business-plan-settings-status', role: 'status' }),
+                    el('fieldset', { id: 'business-plan-settings-fields', 'aria-label': 'Business Plan settings' }),
+                    el('div', { class: 'ecosystem-actions' },
+                        el('button', { id: 'business-plan-settings-reload', type: 'button', class: 'btn btn-quiet' }, 'Reload settings'),
+                        el('button', { id: 'business-plan-settings-save', type: 'submit', class: 'btn btn-primary', disabled: true }, 'Save settings'))));
+            const planSettingsPage = createSettingsPage({ api, el, root, scope: planSettings, prefix: 'business-plan-settings',
+                includeField: field => field.key.startsWith('speckit.businessPlan.'),
+                saved: () => businessPlanSetup.querySelector('iframe')?.contentWindow?.postMessage({ type: 'speckit-canvas:refresh-business-plan' }, location.origin) });
+            const businessPlanSetup = el('details', { class: 'integration-advanced' },
+                el('summary', {}, 'Business Plan extension, bundle and private catalog'),
+                el('p', {}, 'Manage authentication, catalog sources and the Business Plan bundle here. Installed extension configuration is available under Installed packages.'),
+                info.localSetup ? el('iframe', {
+                    class: 'business-plan-integration-frame',
+                    title: 'Business Plan integration setup',
+                    src: `/business-plan?${new URLSearchParams({ token: new URLSearchParams(document.location.search).get('token') ?? '', root: info.root, surface: 'integrations',
+                        ...(new URLSearchParams(document.location.search).has('theme') ? { theme: new URLSearchParams(document.location.search).get('theme') } : {}) })}`,
+                }) : el('p', {}, 'Open the owning Copilot session to manage Business Plan setup.'),
+                info.localSetup ? planSettings : null);
+            businessPlanSetup.addEventListener('toggle', () => {
+                if (businessPlanSetup.open && info.localSetup) planSettingsPage.open();
+            });
             if (info.localSetup && !info.cli) actions.unshift(button('Set up CLI in this repository', () => setup('cli')));
             if (info.localSetup && info.cli && info.canInitialize) {
                 if (info.offersBashInit) actions.unshift(button('Initialize with Bash scripts', () => setup('init:bash')));
@@ -304,6 +331,7 @@ export function createEcosystemView({ el, api, root, notify, sendResult, openSpe
                 el('h3', {}, 'Spec Kit integrations'),
                 el('p', {}, `Compatibility baseline: ${info.baseline}. ${info.cli ? `Local CLI found; active integration: ${info.provider ?? 'not configured'}.` : 'No CLI found in .venv.'}`),
                 el('div', { class: 'ecosystem-actions' }, actions),
+                businessPlanSetup,
                 info.localSetup && info.cli && info.provider === 'copilot' && !info.hasBashPrerequisites ?
                     el('p', {}, 'Data Model Diagram requires a Spec Kit project initialized with Bash scripts.') : null,
                 el('h4', {}, `Installed packages (${installed.length})`),

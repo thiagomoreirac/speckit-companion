@@ -7,6 +7,7 @@ import { createRoutinesPage } from '/routines.js';
 import { createDecisionsPage } from '/decisions.js';
 import { createInputQueue } from '/input-requests.js';
 import { createCoordinatorPage } from '/coordinator.js';
+import { createChiefOfStaffPage } from '/chief-of-staff.js';
 
 const params = new URLSearchParams(location.search);
 const token = params.get('token') ?? '';
@@ -181,11 +182,14 @@ const inputToggle = $('input-toggle');
 const coordinatorPanel = $('coordinator-panel');
 const coordinatorToggle = $('coordinator-toggle');
 const coordinatorLaunchToggle = $('coordinator-launch-toggle');
+const chiefOfStaffPanel = $('chief-of-staff-panel');
+const chiefOfStaffToggle = $('chief-of-staff-toggle');
 const boardTools = $('board-tools');
 const toolsToggle = $('board-tools-toggle');
 const specsReturn = $('specs-return');
 const reportButtons = [...document.querySelectorAll('[data-report-kind]')];
 const settingsPage = createSettingsPage({ api, el, root: () => state.snapshot?.root,
+    includeField: field => !field.key.startsWith('speckit.businessPlan.'),
     saved: () => { if (!els.projectPanel.hidden) refreshProjectFiles(); } });
 const ecosystem = createEcosystemView({
     api, el, root: () => state.snapshot?.root, notify: toast, sendResult: reportSend,
@@ -210,9 +214,12 @@ const decisions = createDecisionsPage({ api, el, panel: decisionsPanel, root: ()
 const inputQueue = createInputQueue({ api, el, panel: inputPanel, toggle: inputToggle, root: () => state.snapshot?.root });
 const coordinator = createCoordinatorPage({ api, el, panel: coordinatorPanel, root: () => state.snapshot?.root, sendResult: reportSend,
     openSpec: id => { showBoardPanel(null); select(id, { pushView: true }); } });
+const chiefOfStaff = createChiefOfStaffPage({ api, el, panel: chiefOfStaffPanel, root: () => state.snapshot?.root, sendResult: reportSend,
+    openDecisions: () => { showBoardPanel(decisionsPanel); decisions.open(true); },
+    openBusinessPlan: () => { showBoardPanel(els.businessPlanPanel); showBusinessPlanView(); } });
 
 function showBoardPanel(active) {
-    for (const [panel, toggle] of [[els.workflowPanel, els.workflowToggle], [els.businessPlanPanel, els.businessPlanToggle], [els.projectPanel, els.projectToggle], [settingsPanel, settingsToggle], [linkedWorkPanel, linkedWorkToggle], [routinesPanel, routinesToggle], [decisionsPanel, decisionsToggle], [inputPanel, inputToggle], [coordinatorPanel, coordinatorToggle]]) {
+    for (const [panel, toggle] of [[els.workflowPanel, els.workflowToggle], [els.businessPlanPanel, els.businessPlanToggle], [els.projectPanel, els.projectToggle], [settingsPanel, settingsToggle], [linkedWorkPanel, linkedWorkToggle], [routinesPanel, routinesToggle], [decisionsPanel, decisionsToggle], [inputPanel, inputToggle], [coordinatorPanel, coordinatorToggle], [chiefOfStaffPanel, chiefOfStaffToggle]]) {
         panel.hidden = panel !== active;
         toggle.setAttribute('aria-expanded', String(panel === active));
     }
@@ -260,6 +267,7 @@ bindBoardTool(settingsToggle, settingsPanel, () => settingsPage.open());
 bindBoardTool(linkedWorkToggle, linkedWorkPanel, () => linkedWorkPanel.replaceChildren(ecosystem.linkedWork()));
 bindBoardTool(routinesToggle, routinesPanel, () => routines.open(routinesPanel));
 bindBoardTool(inputToggle, inputPanel, () => inputQueue.open());
+bindBoardTool(chiefOfStaffToggle, chiefOfStaffPanel, () => chiefOfStaff.open());
 coordinatorToggle.addEventListener('click', () => {
     closeBoardTools(true);
     showBoardPanel(coordinatorPanel);
@@ -1696,6 +1704,7 @@ function applySnapshot(snapshot) {
     if (rootChanged && !routinesPanel.hidden) routines.open(routinesPanel);
     if (rootChanged && !decisionsPanel.hidden) decisions.open();
     if (rootChanged && !coordinatorPanel.hidden) coordinator.open();
+    if (rootChanged && !chiefOfStaffPanel.hidden) chiefOfStaff.open();
     else if (!coordinatorPanel.hidden && !same) coordinator.updateSpecs(snapshot.specs);
     const boundSessionChanged = previous?.boundSession?.sessionId !== snapshot.boundSession?.sessionId
         || previous?.boundSession?.name !== snapshot.boundSession?.name;
@@ -1751,6 +1760,11 @@ function connect() {
         if (change.root !== state.snapshot?.root) return;
         if (change.error) toast(change.error);
         if (!coordinatorPanel.hidden) coordinator.refreshExecution();
+    });
+    source.addEventListener('initiatives-changed', event => {
+        if (JSON.parse(event.data).root !== state.snapshot?.root) return;
+        if (!chiefOfStaffPanel.hidden) chiefOfStaff.noticeChange();
+        if (!decisionsPanel.hidden) decisions.noticeChange();
     });
     source.addEventListener('work-error', event => toast(JSON.parse(event.data).message));
     source.addEventListener('settings-changed', event => {
@@ -2294,7 +2308,7 @@ workflowIntegrationsView.addEventListener('click', () => showWorkflowView('integ
 bindBoardTool(els.workflowToggle, els.workflowPanel, () => showWorkflowView(workflowView));
 
 function businessPlanUrl() {
-    const query = new URLSearchParams({ token });
+    const query = new URLSearchParams({ token, surface: 'canvas' });
     if (state.snapshot?.root) query.set('root', state.snapshot.root);
     if (forcedTheme) query.set('theme', forcedTheme);
     return `/business-plan?${query}`;
@@ -2317,6 +2331,11 @@ window.addEventListener('message', (event) => {
     if (event.data?.type === 'speckit-canvas:open-settings') {
         showBoardPanel(settingsPanel);
         settingsPage.open();
+    }
+    if (event.source === els.businessPlanFrame.contentWindow && event.data?.type === 'speckit-canvas:open-integrations') {
+        showBoardPanel(els.workflowPanel);
+        showWorkflowView('integrations');
+        workflowIntegrationsView.focus();
     }
 });
 if (params.get('view') === 'business-plan') {

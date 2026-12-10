@@ -9,6 +9,7 @@ import {
 } from '../../../src/protocol/businessPlan';
 
 export interface CatalogIntegrationPanelProps {
+    setupOnly?: boolean;
     catalog: CatalogIntegrationState;
     workflowRun: BusinessPlanWorkflowRun | null;
     commandSpellings: Record<string, string>;
@@ -22,6 +23,7 @@ export interface CatalogIntegrationPanelProps {
 }
 
 export function CatalogIntegrationPanel({
+    setupOnly = false,
     catalog,
     workflowRun,
     commandSpellings,
@@ -53,13 +55,13 @@ export function CatalogIntegrationPanel({
                     >
                         Open Consuming Project on GitHub
                     </button>
-                    <button
+                    {!setupOnly && <button
                         type="button"
                         class="bp-btn bp-btn-ghost bp-btn-sm"
                         onClick={onCreateDemoPlan}
                     >
                         Create Demo Graph in Workspace
-                    </button>
+                    </button>}
                 </div>
             </div>
 
@@ -153,7 +155,7 @@ export function CatalogIntegrationPanel({
                     </button>
                 </article>
 
-                <article class="bp-setup-card">
+                {!setupOnly && <article class="bp-setup-card">
                     <div class="bp-setup-card-head">
                         <span class="bp-setup-step">STEP 4</span>
                         <span class={`bp-status-badge ${workflowRun ? 'is-info' : 'is-muted'}`}>
@@ -187,10 +189,10 @@ export function CatalogIntegrationPanel({
                             Draft Mode
                         </button>
                     </div>
-                </article>
+                </article>}
             </div>
 
-            <div class="bp-commands-catalog">
+            {!setupOnly && <div class="bp-commands-catalog">
                 <h3 class="bp-subheading">Business Plan &amp; Delivery Commands ({BUSINESS_PLAN_COMMANDS.length})</h3>
                 <p class="bp-muted bp-small">
                     Click any command to dispatch it straight to your configured AI assistant, just like SpecKit&apos;s spec/plan/tasks actions.
@@ -232,7 +234,7 @@ export function CatalogIntegrationPanel({
                         );
                     })}
                 </div>
-            </div>
+            </div>}
         </section>
     );
 }

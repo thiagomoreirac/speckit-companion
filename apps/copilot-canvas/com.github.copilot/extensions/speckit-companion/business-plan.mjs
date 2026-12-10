@@ -101,10 +101,7 @@ export function createBusinessPlanHost({ send, settingsFor = () => ({}) }) {
         }
 
         const catalog = detectCatalogIntegration(root, configuredCatalogSource(settings));
-        const workflowRun =
-            readLatestBusinessPlanRun(root, activePlanPath ?? undefined) ??
-            catalog.latestRun ??
-            null;
+        const workflowRun = activePlanPath ? readLatestBusinessPlanRun(root, activePlanPath) ?? null : null;
 
         const commandSpellings = {};
         for (const cmd of BUSINESS_PLAN_COMMANDS) {
@@ -146,6 +143,7 @@ export function createBusinessPlanHost({ send, settingsFor = () => ({}) }) {
             count: payload.plans.length,
             activePlanPath: payload.activePlanPath,
             plans: payload.plans,
+            commands: BUSINESS_PLAN_COMMANDS.map(({ id, label, phase, description }) => ({ id, label, phase, description })),
             validation: payload.validation
                 ? {
                     passed: payload.validation.passed,

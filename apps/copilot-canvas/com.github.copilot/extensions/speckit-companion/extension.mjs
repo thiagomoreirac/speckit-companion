@@ -49,6 +49,29 @@ const coordinatedSessionSchema = {
     required: ['sessionId', 'name'],
 };
 const requestIdSchema = { type: 'string', minLength: 36, maxLength: 36 };
+const initiativeRef = { id: requestIdSchema, revision: { type: 'string', minLength: 1 } };
+const teamMemberIdentity = {
+    type: 'object', additionalProperties: false,
+    properties: {
+        provider: { type: 'string', minLength: 1, maxLength: 120 },
+        scope: { type: 'string', enum: ['project', 'user'] },
+        modulePath: { type: 'string', minLength: 1, maxLength: 1000 },
+        id: { type: 'string', minLength: 1, maxLength: 120 },
+    },
+    required: ['provider', 'scope', 'modulePath', 'id'],
+};
+const initiativeSession = {
+    type: 'object', additionalProperties: false,
+    properties: { sessionId: requestIdSchema, name: { type: 'string', minLength: 1, maxLength: 160 }, url: { type: 'string', minLength: 1 } },
+    required: ['sessionId', 'name', 'url'],
+};
+const initiativeDispatchSession = { oneOf: [
+    initiativeSession,
+    { type: 'object', additionalProperties: false, properties: {
+        kind: { const: 'runtime' }, sessionId: { type: 'string', minLength: 1, maxLength: 160 },
+        name: { type: 'string', minLength: 1, maxLength: 160 },
+    }, required: ['kind', 'sessionId', 'name'] },
+] };
 
 function followDirectory(entry, directory) {
     try {
@@ -166,6 +189,255 @@ const session = await joinSession({
                     handler: async ctx => {
                         try { return await serverFor(ctx).acknowledgeInput(ctx.input); }
                         catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'get_orchestration_capabilities',
+                    description: 'Inspect the selected project’s installed provider metadata, Spec Kit packages and Business Plan inventory. Discovery does not authorize or verify execution.',
+                    handler: ctx => {
+                        try { return serverFor(ctx).getOrchestrationCapabilities(); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'get_initiative',
+                    description: 'Read one durable initiative, its claimed coordinator and reported dispatch evidence. Verify live session state separately.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: { id: requestIdSchema }, required: ['id'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).getInitiative(ctx.input.id); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'get_initiative_history',
+                    description: 'Read an archive referenced by an initiative record. History is evidence of reported changes, not live session status.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        id: requestIdSchema, archive: { type: 'string', minLength: 1, maxLength: 120 },
+                    }, required: ['id', 'archive'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).getInitiativeHistory(ctx.input.id, ctx.input.archive); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'recover_initiative_allocation',
+                    description: 'Allocated coordinator only: recover a missing managed allocation receipt using its one-time bootstrap proof and runtime identity. Never create a replacement.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, proof: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+                    }, required: ['id', 'revision', 'proof'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).recoverInitiativeAllocation(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'claim_initiative',
+                    description: 'Dedicated coordinator only: claim the exact requested initiative. Managed allocations verify the runtime identity; other allocations require the verified app identity.',
+                    inputSchema: { type: 'object', additionalProperties: false,
+                        properties: { ...initiativeRef, owner: initiativeSession }, required: ['id', 'revision'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).claimInitiative(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'reconcile_initiative',
+                    description: 'Claimed coordinator only: persist the actual route and lifecycle. Completion requires current evidence for every dispatch.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, state: { type: 'string', enum: ['running', 'paused', 'stopped', 'completed'] },
+                        route: { type: 'array', maxItems: 30, items: { type: 'string', minLength: 1, maxLength: 120 } },
+                        detail: { type: 'string', maxLength: 2000 },
+                        recommendation: { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false, properties: {
+                            capability: { type: 'string', minLength: 1, maxLength: 120 },
+                            summary: { type: 'string', minLength: 1, maxLength: 1000 },
+                            rationale: { type: 'string', minLength: 1, maxLength: 2000 },
+                        }, required: ['capability', 'summary', 'rationale'] }] },
+                    }, required: ['id', 'revision', 'state'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).updateInitiative(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'reopen_initiative',
+                    description: 'Claimed coordinator only: reopen a completed initiative whose evidence or artifact assessment has become stale. Preserve the completion history and revalidate.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: initiativeRef, required: ['id', 'revision'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).reopenInitiative(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'propose_initiative_team',
+                    description: 'Claimed coordinator only: publish the exact team assignments for human review in Decisions. This does not start work or grant permissions.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, summary: { type: 'string', minLength: 1, maxLength: 2000 },
+                        assignments: { type: 'array', minItems: 1, maxItems: 20, items: {
+                            type: 'object', additionalProperties: false, properties: {
+                                member: teamMemberIdentity, capability: { type: 'string', minLength: 1, maxLength: 120 },
+                                summary: { type: 'string', minLength: 1, maxLength: 2000 },
+                            }, required: ['member', 'capability', 'summary'],
+                        } },
+                    }, required: ['id', 'revision', 'summary', 'assignments'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).proposeInitiativeTeam(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'queue_initiative_dispatch',
+                    description: 'Claimed coordinator only: record a bounded action before allocating or executing it. Setup requires setupDecisionId from an acknowledged approval of the exact preview. This does not start a session.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, capability: { type: 'string', minLength: 1, maxLength: 120 },
+                        summary: { type: 'string', minLength: 1, maxLength: 2000 },
+                        category: { type: 'string', enum: ['work', 'setup'] },
+                        member: teamMemberIdentity,
+                        stage: { type: 'string', minLength: 1, maxLength: 160 },
+                        setupDecisionId: requestIdSchema,
+                    }, required: ['id', 'revision', 'capability', 'summary'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).queueInitiativeDispatch(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'publish_setup_decision',
+                    description: 'Claimed coordinator only: preview one setup stage in Decisions. A rejected or unacknowledged answer does not authorize the stage. This action never runs the command.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, key: { type: 'string', minLength: 1, maxLength: 120 },
+                        capability: { type: 'string', minLength: 1, maxLength: 120 },
+                        stage: { type: 'string', minLength: 1, maxLength: 160 },
+                        summary: { type: 'string', minLength: 1, maxLength: 2000 },
+                        scope: { type: 'string', minLength: 1, maxLength: 1000 },
+                        command: { type: 'string', minLength: 1, maxLength: 2000 },
+                        effects: { type: 'string', minLength: 1, maxLength: 4000 },
+                        affected: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 1000 } },
+                        sources: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 1000 } },
+                        supersedes: requestIdSchema,
+                    }, required: ['id', 'revision', 'key', 'capability', 'stage', 'summary', 'scope', 'command', 'effects', 'affected'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).publishSetupDecision(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'reauthorize_setup_dispatch',
+                    description: 'Claimed coordinator only: bind an inactive setup dispatch to a fresh approved preview of the same stage and side effects.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, dispatchId: requestIdSchema, setupDecisionId: requestIdSchema,
+                    }, required: ['id', 'revision', 'dispatchId', 'setupDecisionId'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).reauthorizeSetupDispatch(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'retry_initiative_dispatch',
+                    description: 'Claimed coordinator only: queue a bounded retry for a reconciled failure, or revalidate stale evidence. Uncertain actions must be reconciled first.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, dispatchId: requestIdSchema,
+                    }, required: ['id', 'revision', 'dispatchId'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).retryInitiativeDispatch(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'reconcile_initiative_dispatch',
+                    description: 'Claimed coordinator only: report a dispatch state and session assignment. Reconcile uncertainty; never silently retry or replace the owner.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, dispatchId: requestIdSchema,
+                        state: { type: 'string', enum: ['allocated', 'running', 'blocked', 'failed', 'uncertain', 'verified'] },
+                        detail: { type: 'string', maxLength: 2000 }, session: initiativeDispatchSession,
+                        reconciliation: { type: 'object', additionalProperties: false, properties: {
+                            path: { type: 'string', minLength: 1, maxLength: 1000 },
+                            summary: { type: 'string', minLength: 1, maxLength: 2000 },
+                        }, required: ['path', 'summary'] },
+                        evidence: { type: 'object', additionalProperties: false, properties: {
+                            path: { type: 'string', minLength: 1, maxLength: 1000 },
+                            revision: { type: 'string', pattern: '^[a-f0-9]{40}$' },
+                            outcome: { type: 'string', const: 'passed' }, command: { type: 'string', minLength: 1, maxLength: 1000 },
+                        }, required: ['path', 'revision', 'outcome', 'command'] },
+                    }, required: ['id', 'revision', 'dispatchId', 'state'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).updateInitiativeDispatch(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'reconcile_team_instruction',
+                    description: 'Claimed coordinator only: report a delivered instruction outcome or reconcile uncertain delivery with repository evidence. Never retry an uncertain request blindly.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, instructionId: requestIdSchema,
+                        state: { type: 'string', enum: ['acknowledged', 'failed'] },
+                        outcome: { type: 'string', minLength: 1, maxLength: 2000 },
+                        path: { type: 'string', minLength: 1, maxLength: 1000 },
+                    }, required: ['id', 'revision', 'instructionId', 'state', 'outcome'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).reconcileTeamInstruction(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'publish_initiative_decision',
+                    description: 'Claimed coordinator only: publish a consequential initiative decision to the Decisions inbox after blocking affected work. Wait for the user; never answer it yourself.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, key: { type: 'string', minLength: 1, maxLength: 120 },
+                        question: { type: 'string', minLength: 1, maxLength: 2000 }, context: { type: 'string', minLength: 1, maxLength: 4000 },
+                        dispatchId: requestIdSchema,
+                        supersedes: requestIdSchema,
+                        sources: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 1000 } },
+                        options: { type: 'array', minItems: 2, maxItems: 6, items: { type: 'object', additionalProperties: false, properties: {
+                            value: { type: 'string', minLength: 1, maxLength: 80 }, label: { type: 'string', minLength: 1, maxLength: 160 },
+                            description: { type: 'string', maxLength: 1000 },
+                        }, required: ['value', 'label'] } },
+                    }, required: ['id', 'revision', 'key', 'question', 'context', 'options'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).publishInitiativeDecision(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'begin_initiative_decision',
+                    description: 'Claimed coordinator only: check cited sources and durably mark the exact answer as being applied before any side effects. An interrupted application requires reconciliation.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, decisionId: requestIdSchema, answerId: requestIdSchema,
+                    }, required: ['id', 'revision', 'decisionId', 'answerId'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).beginInitiativeDecision(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'acknowledge_initiative_decision',
+                    description: 'Claimed coordinator only: after beginning and applying the exact recorded human answer, acknowledge it and record what was done.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, decisionId: requestIdSchema, answerId: requestIdSchema,
+                        outcome: { type: 'string', minLength: 1, maxLength: 1000 },
+                    }, required: ['id', 'revision', 'decisionId', 'answerId', 'outcome'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).acknowledgeInitiativeDecision(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'reconcile_initiative_decision',
+                    description: 'Claimed coordinator only: reconcile an interrupted decision application or refresh its inspection evidence before resuming; never blindly repeat a side effect.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, decisionId: requestIdSchema, answerId: requestIdSchema,
+                        resolution: { type: 'string', enum: ['applied', 'not-applied'] },
+                        path: { type: 'string', minLength: 1, maxLength: 1000 },
+                        summary: { type: 'string', minLength: 1, maxLength: 2000 },
+                        outcome: { type: 'string', minLength: 1, maxLength: 1000 },
+                    }, required: ['id', 'revision', 'decisionId', 'answerId', 'resolution', 'path', 'summary'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).reconcileInitiativeDecision(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'reference_initiative_artifact',
+                    description: 'Claimed coordinator only: record a project-relative artifact reference, owner, role and input snapshots. This reads files; it never replaces canonical artifacts.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, path: { type: 'string', minLength: 1, maxLength: 1000 },
+                        system: { type: 'string', minLength: 1, maxLength: 120 },
+                        role: { type: 'string', enum: ['source', 'derived', 'imported', 'advisory'] },
+                        inputs: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 1000 } },
+                    }, required: ['id', 'revision', 'path', 'system', 'role', 'inputs'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).referenceInitiativeArtifact(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'retire_stale_initiative_decision',
+                    description: 'Claimed coordinator only: retire a pending, answered or acknowledged decision whose cited sources changed or disappeared, then publish a replacement with a new key and supersedes ID.',
+                    inputSchema: { type: 'object', additionalProperties: false, properties: {
+                        ...initiativeRef, decisionId: requestIdSchema,
+                    }, required: ['id', 'revision', 'decisionId'] },
+                    handler: ctx => {
+                        try { return serverFor(ctx).retireStaleInitiativeDecision(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
                     },
                 },
                 {
@@ -705,6 +977,12 @@ const session = await joinSession({
                         readSortMode: selection.sortMode,
                         saveSortMode: selection.writeSortMode,
                         discoverChildren,
+                        canCreateManagedSession: session.rpc?.management?.configure ? async () => {
+                            const policy = await session.rpc.management.configure({});
+                            return Boolean(policy.enabled && policy.create && policy.message && policy.list);
+                        } : null,
+                        createManagedSession: session.rpc?.management?.create ? async (prompt, cwd) =>
+                            session.rpc.management.create({ prompt, cwd, name: 'Chief of Staff' }) : null,
                         childPollMs: 15000,
                         openTerminal: session.rpc?.canvas?.open ? async () => {
                             try {
