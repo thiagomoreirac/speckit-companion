@@ -13,7 +13,7 @@ Changes to the **Copilot app canvas** are listed here. It is versioned on its ow
 - **Preview delivery before creating issues.** Check the destination repository, tasks and delivery owner before sending a GitHub issue request.
 - **Carry product ideas into delivery.** Triage bugs and ideas in Companion, derive epics from plans, and review updates before applying them to existing work.
 - **Prepare recurring routines.** Draft schedules and Cloud Autonomy Pack blueprints for commands, agents, Actions, and Copilot Automations before reviewing setup in chat.
-- **Coordinate dependent specifications.** Select specs, follow their pipelines, configure reviewed policies and dependencies, and request sessions, validation, approvals, or recovery.
+- **Coordinate dependent specifications.** Manage live scopes, compact graphs, pinned policies and verified local integration; discard policy and scope edits without changing saved records.
 - **See and promote multichannel decisions.** Inspect local and cross-branch cloud gates, reconcile status from GitHub, and propose accepted decisions for ADR promotion.
 
 ### Fixed

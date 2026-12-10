@@ -601,12 +601,15 @@ function visibleSpecs() {
 
 function renderChildren() {
     const children = state.snapshot.children ?? [];
+    const query = $('repository-children-search').value.trim().toLowerCase();
+    $('repository-children-summary').textContent = `Subsessions (${children.length})`;
     const note = state.snapshot.worktrees?.length ? null : state.snapshot.childNote;
     els.childrenBox.hidden = children.length === 0 && !note;
     els.childrenHint.textContent = children.length > 1 && !state.snapshot.boundSession
         ? 'This chat owns several sessions. Choose the one whose specs to show.'
         : note ?? '';
-    els.childrenList.replaceChildren(...children.map(child => el('li', {},
+    const visible = children.filter(child => `${child.name ?? ''} ${child.cwd}`.toLowerCase().includes(query));
+    els.childrenList.replaceChildren(...visible.map(child => el('li', {},
         el('button', {
             class: 'btn btn-quiet',
             type: 'button',
@@ -621,20 +624,30 @@ function renderChildren() {
                 }
             },
         }, child.name || child.sessionId))));
+    if (!visible.length && query) els.childrenList.append(el('li', {}, 'No matching subsessions.'));
 }
 
 function renderCoordinatedSessions() {
     const sessions = state.snapshot.coordinatedSessions ?? [];
-    const local = sessions.filter(session => session.cwd);
-    const openOnly = sessions.filter(session => !session.cwd);
     const bound = state.snapshot.boundSession;
+    const search = $('coordinated-session-search');
+    const query = search.value.trim().toLowerCase();
+    const matches = session => `${session.name} ${session.activity ?? ''}`.toLowerCase().includes(query);
+    const local = sessions.filter(session => session.cwd);
+    const openOnly = sessions.filter(session => !session.cwd && matches(session));
+    search.hidden = sessions.length < 6 && !query;
     const selected = bound && local.find(session => session.sessionId === bound.sessionId);
     const missing = bound && !selected;
     const moved = selected && selected.cwd !== state.snapshot.root;
     els.coordinatedSession.replaceChildren(el('option', { value: '', text: 'Choose a coordinated session' }));
     if (missing) els.coordinatedSession.append(el('option', { value: bound.sessionId, text: `${bound.name} (unavailable)` }));
-    for (const session of local) {
-        els.coordinatedSession.append(el('option', { value: session.sessionId, text: `${session.name}${session.activity ? ` · ${session.activity}` : ''}` }));
+    const visible = local.filter(session => matches(session) || session.sessionId === bound?.sessionId);
+    for (const activity of ['busy', 'idle', 'unknown']) {
+        const group = el('optgroup', { label: activity === 'busy' ? 'Active' : activity === 'idle' ? 'Idle' : 'Other sessions' });
+        for (const session of visible.filter(session => (['busy', 'idle'].includes(session.activity) ? session.activity : 'unknown') === activity)) {
+            group.append(el('option', { value: session.sessionId, text: `${session.name}${session.activity ? ` · ${session.activity}` : ''}` }));
+        }
+        if (group.childElementCount) els.coordinatedSession.append(group);
     }
     els.coordinatedSession.value = moved ? '' : bound?.sessionId ?? '';
     els.coordinatedHint.textContent = missing
@@ -648,6 +661,8 @@ function renderCoordinatedSessions() {
     links.replaceChildren(...openOnly.map(session => el('li', {}, session.name, ' · ',
         el('a', { href: session.url, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open session: ${session.name}` }, 'Open session'))));
     links.hidden = !openOnly.length;
+    $('coordinated-open-group').hidden = !openOnly.length;
+    $('coordinated-open-summary').textContent = `Open in Copilot (${openOnly.length})`;
 }
 
 function renderBoard() {
@@ -1732,7 +1747,10 @@ function connect() {
         if (state.detail) renderDetail();
     });
     source.addEventListener('coordinator-changed', event => {
-        if (JSON.parse(event.data).root === state.snapshot?.root && !coordinatorPanel.hidden) coordinator.refreshExecution();
+        const change = JSON.parse(event.data);
+        if (change.root !== state.snapshot?.root) return;
+        if (change.error) toast(change.error);
+        if (!coordinatorPanel.hidden) coordinator.refreshExecution();
     });
     source.addEventListener('work-error', event => toast(JSON.parse(event.data).message));
     source.addEventListener('settings-changed', event => {
@@ -1862,6 +1880,8 @@ els.coordinatedSession.addEventListener('change', async () => {
         toast(`Could not select the session: ${error.message}`);
     }
 });
+$('coordinated-session-search').addEventListener('input', renderCoordinatedSessions);
+$('repository-children-search').addEventListener('input', renderChildren);
 
 const entryType = $('new-entry-kind');
 const entryTextLabel = $('new-entry-text-label');

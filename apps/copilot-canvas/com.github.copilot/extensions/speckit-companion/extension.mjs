@@ -192,6 +192,34 @@ const session = await joinSession({
                     },
                 },
                 {
+                    name: 'change_coordinator_scope',
+                    description: 'Apply an explicitly requested specification-only scope change in the current coordinator run without creating a session or dependencies. Read get_coordinator first; preserve assigned work and use confirmed only for a user-requested change.',
+                    inputSchema: {
+                        type: 'object', additionalProperties: false,
+                        properties: {
+                            runId: requestIdSchema, revision: { type: ['string', 'null'] },
+                            specs: { type: 'array', minItems: 1, maxItems: 120, uniqueItems: true, items: { type: 'string', minLength: 1 } },
+                            confirmed: { type: 'boolean', const: true },
+                        },
+                        required: ['revision', 'specs', 'confirmed'],
+                    },
+                    handler: ctx => {
+                        try { return serverFor(ctx).changeCoordinatorScope(ctx.input); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
+                    name: 'repin_coordinator',
+                    description: 'Claimed coordinator only: re-pin a paused run to the exact reviewed policy revision after reconciling live assignments and evidence. Preserves the run, ownership and journal; does not resume it.',
+                    inputSchema: {
+                        type: 'object', additionalProperties: false,
+                        properties: { runId: requestIdSchema, revision: { type: 'string', minLength: 1 }, policyRevision: { type: 'string', minLength: 1 } },
+                        required: ['runId', 'revision', 'policyRevision'],
+                    },
+                    handler: ctx => {
+                        try { return serverFor(ctx).repinCoordinator(ctx.input, ctx.sessionId); } catch (error) { throw specError(error); }
+                    },
+                },
+                {
                     name: 'reconcile_coordinator',
                     description: 'Claimed coordinator runtime only: persist verified child identities and honestly reported node states after scoped app inspection. Requires the exact run revision; current acceptance evidence is required for verified nodes. Never equate document checkboxes with completion.',
                     inputSchema: {
