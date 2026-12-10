@@ -32,7 +32,7 @@ import { blueprintHandoff, listAutomationBlueprints } from './automation-bluepri
 import { coordinatedSession, dedicatedWorkHandoff } from './work-handoff.mjs';
 import { deliveryLedgerForSnapshot, deliveryRecoveryPrompt, listDeliveryLedger, readDeliveryRecord, reconcileDeliveryRecord, recoverDeliverySession } from './delivery-ledger.mjs';
 import { readAutonomyPolicy, resolveAutonomyRequest } from './autonomy-policy.mjs';
-import { coordinatorInventory, coordinatorSnapshot, saveCoordinatorConfiguration, requestCoordinator, claimCoordinator, reconcileCoordinator, coordinatorPrompt } from './coordinator.mjs';
+import { coordinatorInventory, coordinatorSnapshot, coordinatorGraph, saveCoordinatorConfiguration, requestCoordinator, claimCoordinator, changeCoordinatorScope, reconcileCoordinator, repinCoordinator, coordinatorPrompt } from './coordinator.mjs';
 import { orchestrationCapabilities, orchestrationProviders } from './orchestration.mjs';
 import { acknowledgeInitiativeDecision, answerInitiativeDecision, beginInitiativeDecision, claimInitiative, createInitiative, getInitiative, getInitiativeHistory, initiativePrompt, listInitiatives, publishInitiativeDecision, publishSetupDecision, queueDispatch, reauthorizeSetupDispatch, reconcileInitiativeDecision, recordInitiativeAllocation, recordInitiativeDecisionDelivery, recoverInitiativeAllocation, referenceInitiativeArtifact, reopenInitiative, retireStaleInitiativeDecision, retryDispatch, updateDispatch, updateInitiative } from './initiatives.mjs';
 import { proposeInitiativeTeam, readInitiativeArtifact, readInitiativeEvidence, reconcileTeamInstruction, recordTeamInstructionDelivery, updateInitiativeTeam, validateTeamInstructionTarget } from './initiatives.mjs';
@@ -164,6 +164,7 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         deliveryTimer: null,
         decisionsTimer: null,
         coordinatorTimer: null,
+        pendingCoordinator: null,
         initiativeTimer: null,
         sortModes: new Map(),
     };
@@ -392,6 +393,7 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         const nextSnapshot = buildSnapshot(nextRoot, nextDirs);
         const source = { sessionId: sessionId.trim(), name: typeof name === 'string' && name.trim() ? name.trim() : sessionId.trim() };
         saveRoot(nextRoot, source);
+        state.pendingCoordinator = null;
         state.manual = true;
         state.bound = source;
         applyRoot(nextRoot, nextDirs, nextSnapshot);
@@ -428,6 +430,17 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         const selected = state.coordinatedSessions.find(session => session.sessionId === sessionId);
         if (!selected) throw Object.assign(new Error('The coordinated session is unavailable. Ask the coordinator to refresh the list.'), { status: 404, sessionMissing: true });
         return bindSession(selected);
+    }
+
+    function selectLaunchedCoordinator() {
+        const pending = state.pendingCoordinator;
+        if (!pending || state.root !== pending.root || state.bound) return;
+        const { run } = coordinatorSnapshot(pending.root);
+        if (run?.runId !== pending.runId || !run.owner) return;
+        const owner = coordinatedSession({ ...run.owner, cwd: pending.root });
+        updateCoordinatedSessions([...state.coordinatedSessions.filter(row => row.sessionId !== owner.sessionId), owner]);
+        bindSession(owner);
+        state.pendingCoordinator = null;
     }
 
     function dedicatedWorkChanged(sessions) {
@@ -768,7 +781,15 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         });
         watchSpecDir('.speckit-companion/coordinator', () => {
             clearTimeout(state.coordinatorTimer);
-            state.coordinatorTimer = setTimeout(() => emit('coordinator-changed', { root: state.root }), DEBOUNCE_MS);
+            state.coordinatorTimer = setTimeout(() => {
+                try { selectLaunchedCoordinator(); }
+                catch (error) {
+                    log(`Could not select the launched coordinator: ${error.message}`);
+                    emit('coordinator-changed', { root: state.root, error: `Could not select the launched coordinator: ${error.message}` });
+                    return;
+                }
+                emit('coordinator-changed', { root: state.root });
+            }, DEBOUNCE_MS);
         });
         watchSpecDir('.speckit-companion/initiatives', () => {
             clearTimeout(state.initiativeTimer);
@@ -1789,8 +1810,9 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         }
 
         if (req.method === 'GET' && pathname === '/api/coordinator') {
-            return sendJson(res, 200, { root: state.root, ...coordinatorSnapshot(state.root),
-                inventory: coordinatorInventory(state.root, state.snapshot.specs),
+            const model = coordinatorSnapshot(state.root);
+            const inventory = coordinatorInventory(state.root, state.snapshot.specs);
+            return sendJson(res, 200, { root: state.root, ...model, inventory, graph: coordinatorGraph(model, inventory),
                 specs: state.snapshot.specs.map(spec => ({ id: spec.id, title: spec.title, status: spec.status, steps: spec.steps, done: spec.done })),
                 autonomyPolicy: readAutonomyPolicy(state.root) });
         }
@@ -1919,20 +1941,22 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
                 }
                 return sendJson(res, 200, { ...result, initiative: row });
             }
-            if (['/api/coordinator/save', '/api/coordinator/action'].includes(pathname)) {
+            if (['/api/coordinator/save', '/api/coordinator/scope', '/api/coordinator/action'].includes(pathname)) {
                 if (body.expectedRoot !== state.root) throw new Error('Reload Coordinator for the selected repository.');
+                if (pathname.endsWith('/scope')) return sendJson(res, 200, changeCoordinatorScope(state.root, body, coordinatorInventory(state.root, state.snapshot.specs)));
                 if (pathname.endsWith('/save')) {
                     return sendJson(res, 200, saveCoordinatorConfiguration(state.root, body, coordinatorInventory(state.root, state.snapshot.specs)));
                 }
                 let model = coordinatorSnapshot(state.root);
                 const expected = model.run?.revision ?? model.config.revision;
-                if (body.revision !== expected) throw Object.assign(new Error('Coordinator changed. Reload before acting.'), { status: 409 });
-                if (['review', 'improve'].includes(body.action) && body.policyRevision !== model.config.revision) {
+                if (!['review', 'improve'].includes(body.action) && body.revision !== expected) throw Object.assign(new Error('Coordinator changed. Reload before acting.'), { status: 409 });
+                if (['review', 'improve', 'repin'].includes(body.action) && body.policyRevision !== model.config.revision) {
                     throw Object.assign(new Error('Policy changed. Reload the saved section before reviewing.'), { status: 409 });
                 }
-                if (state.root !== state.workingDirectory || state.bound) throw new Error('Send coordinator requests from the source repository session, not a bound child.');
+                if (body.action === 'start' && (state.root !== state.workingDirectory || state.bound)) throw new Error('Start coordinator requests from the source repository session, not a bound child.');
                 if (body.action === 'start') {
-                    requestCoordinator(state.root, model.config.revision);
+                    const run = requestCoordinator(state.root, model.config.revision);
+                    state.pendingCoordinator = { root: state.root, runId: run.runId };
                     model = coordinatorSnapshot(state.root);
                 }
                 return sendJson(res, 200, await deliver(null, `coordinator ${body.action}`, coordinatorPrompt(state.root, model, body.action, body)));
@@ -2428,6 +2452,7 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         prepareDedicatedWork,
         getAutonomyPolicy: () => ({ root: state.root, ...readAutonomyPolicy(state.root) }),
         getCoordinator: () => ({ root: state.root, ...coordinatorSnapshot(state.root), autonomyPolicy: readAutonomyPolicy(state.root) }),
+        changeCoordinatorScope: input => changeCoordinatorScope(state.root, input, coordinatorInventory(state.root, state.snapshot.specs)),
         getInitiative: id => ({ root: state.root, initiative: getInitiative(state.root, id) }),
         getInitiativeHistory: (id, archive) => ({ root: state.root, archive: getInitiativeHistory(state.root, id, archive) }),
         getOrchestrationCapabilities: () => {
@@ -2452,6 +2477,7 @@ export async function createSpecServer({ root, workingDirectory = root, sessionI
         retireStaleInitiativeDecision: (input, runtimeId) => retireStaleInitiativeDecision(state.root, input, runtimeId),
         claimCoordinator: (input, runtimeId) => claimCoordinator(state.root, input, runtimeId),
         reconcileCoordinator: (input, runtimeId) => reconcileCoordinator(state.root, input, runtimeId),
+        repinCoordinator: (input, runtimeId) => repinCoordinator(state.root, input, runtimeId),
         listAutomationBlueprints: () => ({ root: state.root, ...listAutomationBlueprints(state.root) }),
         getMultichannelDecisions: () => ({ ...cloudGateInbox(state.root), adrPromotions: previewDecisionPromotions(state.root) }),
         inputInbox,

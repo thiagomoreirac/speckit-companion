@@ -78,44 +78,77 @@ body {
 @media (max-width: 760px) { .input-layout { grid-template-columns: minmax(0, 1fr); gap: 24px; } }
 
 .coordinator-page { max-width: none; }
+.coordinator-page .btn { white-space: normal; text-align: left; }
+.coordinator-view-tabs { padding: 4px; width: fit-content; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-inset); }
+.coordinator-page .coordinator-view-tabs .btn { border-color: transparent; }
+.coordinator-page .coordinator-view-tabs .btn[aria-pressed="true"] { background: var(--bg-elevated); border-color: var(--border); color: var(--text-primary); }
+.coordinator-status:not(:empty), .coordinator-save-status:not(:empty) { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--info-subtle); }
 .coordinator-scope { margin: 20px 0; }
-.coordinator-spec-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
-.coordinator-spec-card { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); }
-.coordinator-spec-card label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
-.coordinator-spec-card code { overflow-wrap: anywhere; }
-.coordinator-phases { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 0; list-style: none; }
+.coordinator-scope > p { max-width: 85ch; }
+#coordinated-open-only, #repository-children-list { max-height: 240px; overflow: auto; }
+#coordinated-open-group summary, #repository-children summary { cursor: pointer; font-weight: 600; }
+.coordinator-spec-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; max-width: 90ch; }
+.coordinator-spec-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); }
+.coordinator-spec-heading { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.coordinator-spec-heading input { flex: none; margin-top: 4px; }
+.coordinator-spec-heading span { min-width: 0; }
+.coordinator-spec-heading strong, .coordinator-spec-heading code { display: block; overflow-wrap: anywhere; }
+.coordinator-spec-heading strong { color: var(--text-primary); }
+.coordinator-spec-heading code { margin-top: 2px; font-size: 12px; }
+.coordinator-phases { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0; padding: 0; list-style: none; }
+.coordinator-phase, .coordinator-tag { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px; padding: 3px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-inset); color: var(--text-body); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.coordinator-phase-name { font-weight: 600; color: var(--text-primary); }
+.coordinator-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.coordinator-tag[data-state="running"], .coordinator-tag[data-state="awaiting-validation"] { background: var(--info-subtle); }
+.coordinator-tag[data-state="blocked"], .coordinator-tag[data-state="failed"], .coordinator-tag[data-state="awaiting-approval"] { background: var(--warning-subtle); }
+.coordinator-tag[data-state="verified"] { background: var(--success-subtle); }
 .coordinator-status { overflow-wrap: anywhere; }
+.coordinator-run { margin: 24px 0; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); }
+.coordinator-run .ecosystem-actions { margin: 14px 0; }
+.coordinator-run-identity, .coordinator-run-policy { overflow-wrap: anywhere; }
+.coordinator-note { font-size: 12px; }
+.coordinator-graph-heading { margin: 24px 0 12px; }
+.coordinator-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 12px 0; }
+.coordinator-legend-item { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.coordinator-legend-item::before { content: ''; width: 22px; border-top: 2px solid var(--text-body); }
+.coordinator-legend-item[data-kind="requirement"]::before { border-top-style: dashed; }
+.coordinator-legend-item[data-kind="integration"]::before { border-top-style: dotted; }
 .coordinator-execution { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 320px); gap: 24px; }
-.coordinator-graph { overflow: auto; border: 1px solid var(--border); background: var(--bg-inset); max-height: 650px; }
+.coordinator-graph { overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-inset); max-height: 650px; }
 .coordinator-graph-canvas { position: relative; }
-.coordinator-graph-canvas svg { position: absolute; inset: 0; pointer-events: none; }
+.coordinator-graph-canvas svg { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .coordinator-graph-canvas marker path { fill: var(--text-body); }
+.coordinator-graph-group { position: absolute; left: 0; right: 0; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); }
+.coordinator-page .coordinator-graph-group h4 { margin: 10px 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .coordinator-edge { fill: none; stroke: var(--text-body); stroke-width: 1.5; }
 .coordinator-edge-requirement { stroke-dasharray: 6 4; }
 .coordinator-edge-integration { stroke-dasharray: 2 4; }
-.coordinator-node { position: absolute; width: 240px; min-height: 100px; padding: 12px; display: flex; flex-direction: column; gap: 4px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); cursor: pointer; }
+.coordinator-node { position: absolute; z-index: 2; box-sizing: border-box; width: 160px; height: 60px; padding: 8px; display: flex; flex-direction: column; gap: 4px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-inset); cursor: pointer; }
 .coordinator-node:hover { background: var(--bg-elevated); border-color: var(--border-hover); }
 .coordinator-node[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
 .coordinator-node strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.coordinator-node-kind { font-size: 12px; color: var(--text-body); }
+.coordinator-node-kind { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-body); }
 .coordinator-node[data-state="running"] { background: var(--info-subtle); }
 .coordinator-node[data-state="blocked"], .coordinator-node[data-state="failed"] { background: var(--warning-subtle); }
-.coordinator-node-detail { overflow-wrap: anywhere; }
+.coordinator-node-detail { align-self: start; min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); overflow-wrap: anywhere; }
 .coordinator-node-detail h3 { margin-top: 0; }
 .coordinator-node-detail dd { margin-left: 0; margin-bottom: 12px; }
-.coordinator-policy { max-width: 80ch; }
-.coordinator-policy-section { border-bottom: 1px solid var(--border); padding: 16px 0; }
-.coordinator-policy-section summary { cursor: pointer; font-size: 16px; font-weight: 600; }
+.coordinator-policy { max-width: 90ch; margin-top: 20px; }
+.coordinator-policy-section { margin: 8px 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); }
+.coordinator-policy-section summary { cursor: pointer; font-size: 15px; font-weight: 600; color: var(--text-primary); }
 .coordinator-policy label:not(.coordinator-confirm), .coordinator-policy textarea, .coordinator-policy select, .coordinator-policy input:not([type="checkbox"]) { display: block; width: 100%; }
 .coordinator-policy label { margin-top: 12px; }
+.coordinator-policy label.coordinator-policy-option { display: flex; align-items: flex-start; gap: 8px; }
+.coordinator-policy-option input { flex: none; margin-top: 4px; }
 .coordinator-policy textarea, .coordinator-policy select, .coordinator-policy input:not([type="checkbox"]) { padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-inset); color: var(--text-body); font: inherit; }
 .coordinator-policy textarea { resize: vertical; }
-.coordinator-policy fieldset { margin: 24px 0; padding: 16px; border: 1px solid var(--border); }
+.coordinator-policy fieldset { min-width: 0; margin: 24px 0; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.coordinator-policy legend { padding: 0 6px; color: var(--text-primary); font-weight: 600; }
 .coordinator-policy .ecosystem-actions { margin-top: 12px; }
-.coordinator-node-picker { max-height: 320px; overflow: auto; margin: 16px 0; }
+.coordinator-node-picker { max-height: 320px; overflow: auto; margin: 16px 0; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .coordinator-node-picker label { padding: 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .coordinator-node-picker code { display: block; padding-left: 24px; }
-.coordinator-confirm { display: flex; align-items: start; gap: 8px; margin-bottom: 16px; }
+.coordinator-confirm { display: flex; align-items: start; gap: 8px; margin: 16px 0; }
 .coordinator-contracts { padding-left: 20px; overflow-wrap: anywhere; }
 .coordinator-contracts li { margin-bottom: 12px; }
 @media (max-width: 760px) {
