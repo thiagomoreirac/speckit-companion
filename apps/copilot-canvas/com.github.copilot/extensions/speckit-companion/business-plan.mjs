@@ -143,6 +143,7 @@ export function createBusinessPlanHost({ send, settingsFor = () => ({}) }) {
             count: payload.plans.length,
             activePlanPath: payload.activePlanPath,
             plans: payload.plans,
+            commands: BUSINESS_PLAN_COMMANDS.map(({ id, label, phase, description }) => ({ id, label, phase, description })),
             validation: payload.validation
                 ? {
                     passed: payload.validation.passed,

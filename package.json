@@ -1628,6 +1628,7 @@
     "@types/jest": "^30.0.0",
     "@types/js-yaml": "^4.0.9",
     "yaml": "^2.8.3",
+    "smol-toml": "^1.4.2",
     "@types/node": "^20.x",
     "@types/vscode": "^1.84.0",
     "ajv": "^8.17.1",

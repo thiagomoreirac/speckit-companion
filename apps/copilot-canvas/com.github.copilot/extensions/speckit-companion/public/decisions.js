@@ -10,12 +10,13 @@ export function createDecisionsPage({ api, el, panel, root, sendResult }) {
     const heading = el('h2', { id: 'decisions-heading', tabindex: -1 }, 'Needs your decision');
     const refresh = el('button', { type: 'button', class: 'btn btn-quiet',
         onclick: () => { if (!refresh.hasAttribute('aria-disabled')) open(); } }, 'Refresh decisions');
+    const notice = el('p', { role: 'status' });
     const content = el('div', {});
     panel.append(el('div', { class: 'ecosystem-panel decisions-page' },
         el('header', { class: 'board-heading' },
-            el('div', {}, heading, el('p', {}, 'Decisions happen on GitHub. Companion shows local records only, not live gate status.')),
+            el('div', {}, heading, el('p', {}, 'Initiative decisions are local. GitHub gate records are separate and do not show live gate status.')),
             refresh),
-        content));
+        notice, content));
 
     const link = (url, label) => el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, label);
     function deliverySummary(delivery) {
@@ -51,6 +52,69 @@ export function createDecisionsPage({ api, el, panel, root, sendResult }) {
                 el('dt', {}, 'Revision'), el('dd', {}, el('code', {}, item.evidenceRevision))),
             item.evidenceCheck ? el('p', { class: 'decision-check', 'data-check': item.evidenceCheck }, evidenceChecks[item.evidenceCheck]) : null,
             item.status === 'uncertain' ? el('p', {}, el('strong', {}, 'Reconcile with the trusted run owner. Do not retry.')) : null);
+    }
+
+    function initiativeDecision(item, model) {
+        const feedback = el('p', { role: 'status' });
+        const confirmed = el('input', { type: 'checkbox' });
+        const sourceChanged = item.sources?.some(source => source.state !== 'current');
+        const reconciliationChanged = item.reconciliation?.resolution === 'not-applied' && item.reconciliationCurrent === false;
+        const deliveryUncertain = item.status === 'answered' && !item.reconciliation &&
+            (!item.answer?.delivery || ['dispatching', 'uncertain'].includes(item.answer.delivery.status));
+        const options = item.options.map(option => el('li', {},
+            el('strong', {}, option.label), option.description ? el('p', {}, option.description) : '',
+            item.status === 'pending' && model.canAnswerInitiative && !sourceChanged ? el('button', { type: 'button', class: 'btn btn-quiet',
+                onclick: async event => {
+                    if (root() !== model.root) { feedback.textContent = 'The repository changed. Refresh the inbox before answering.'; return; }
+                    if (!confirmed.checked) { feedback.textContent = 'Review the context and confirm before choosing.'; return; }
+                    const button = event.currentTarget;
+                    button.disabled = true;
+                    try {
+                        const result = await api('/api/initiatives/answer', { expectedRoot: model.root, id: item.initiativeId,
+                            revision: item.initiativeRevision, decisionId: item.id, value: option.value, confirmed: true });
+                        if (sendResult && !result.deliveryError) await sendResult(result, 'initiative decision');
+                        await open();
+                        if (result.deliveryError) notice.textContent = `Answer recorded, but notification is uncertain: ${result.deliveryError} Reconcile before continuing from the refreshed decision.`;
+                        else if (!result.sent) notice.textContent = 'Answer recorded, but no session received the continuation request.';
+                    } catch (error) { feedback.textContent = `${error.message} Refresh the inbox before retrying.`; }
+                    finally { button.disabled = false; }
+                },
+            }, `Choose ${option.label}`) : ''));
+        const retry = (item.status === 'answered' || item.status === 'applying' || item.status === 'stale' ||
+            (['pending', 'acknowledged'].includes(item.status) && sourceChanged && !['completed', 'stopped'].includes(item.initiativeState))) && model.canAnswerInitiative ? el('button', {
+            type: 'button', class: 'btn btn-quiet',
+            onclick: async event => {
+                if (root() !== model.root) { feedback.textContent = 'The repository changed. Refresh the inbox before continuing.'; return; }
+                const button = event.currentTarget;
+                button.disabled = true;
+                try {
+                    const result = await api('/api/initiatives/action', { expectedRoot: model.root, id: item.initiativeId,
+                        revision: item.initiativeRevision, action: item.status === 'answered' && !sourceChanged && !reconciliationChanged && !deliveryUncertain ? 'resume' : 'refresh' });
+                    if (sendResult) await sendResult(result, 'initiative decision continuation');
+                    feedback.textContent = result.sent ? (item.status === 'applying' || reconciliationChanged || deliveryUncertain ? 'Reconciliation requested; the answer remains blocked until its outcome is recorded.' : item.status === 'answered' && !sourceChanged ?
+                        'Continuation requested. The answer remains pending until the coordinator acknowledges it.' :
+                        'An updated decision was requested; the affected work remains blocked.') : 'No session received the request.';
+                } catch (error) { feedback.textContent = error.message; }
+                finally { button.disabled = false; }
+            },
+        }, item.status === 'applying' || reconciliationChanged || deliveryUncertain ? 'Request reconciliation' : item.status === 'answered' && !sourceChanged ? 'Request continuation' : 'Request updated decision') : '';
+        return el('li', { class: 'decision-row' }, el('h4', {}, item.question),
+            el('p', {}, 'Initiative: ', item.initiativeTitle, ' · ', item.status),
+            item.kind === 'team-proposal' ? el('p', { class: 'board-muted' },
+                'Team plan review. Approval applies only to the assignments shown below and requires coordinator acknowledgement; it does not grant other approvals or native permissions.') : '',
+            el('p', { class: 'board-prose' }, item.context),
+            item.sources?.length ? el('p', {}, 'Reviewed sources: ', item.sources.map(source => source.path).join(', ')) : '',
+            sourceChanged ? el('p', { role: 'status' }, item.initiativeState === 'completed' ?
+                'A reviewed source changed or is unavailable. Reopen the initiative for revalidation.' :
+                item.initiativeState === 'stopped' ? 'A reviewed source changed or is unavailable. This initiative is stopped.' :
+                    'A reviewed source changed or is unavailable. Request an updated decision.') : '',
+            reconciliationChanged ? el('p', { role: 'status' }, 'Reconciliation evidence changed or is unavailable. Request reconciliation before continuing.') : '',
+            deliveryUncertain ? el('p', { role: 'status' }, 'Notification delivery is uncertain. Request reconciliation before applying the answer.') : '',
+            el('ul', {}, ...options),
+            item.status === 'pending' && model.canAnswerInitiative && !sourceChanged ? el('label', {}, confirmed, ' I reviewed the context and options.') : '',
+            item.status === 'answered' ? el('p', {}, 'The answer is recorded; the coordinator has not acknowledged applying it.') : '',
+            item.status === 'applying' ? el('p', {}, 'Application started. If interrupted, the coordinator must reconcile before retrying.') : '',
+            item.status === 'acknowledged' ? el('p', {}, 'Applied: ', item.outcome) : '', retry, feedback);
     }
 
     function show(model) {
@@ -106,6 +170,10 @@ export function createDecisionsPage({ api, el, panel, root, sendResult }) {
             : null;
 
         content.replaceChildren(
+            model.initiativeDecisions?.length ? el('section', { 'aria-labelledby': 'initiative-decisions' },
+                el('h3', { id: 'initiative-decisions' }, 'Initiative decisions'),
+                el('p', {}, 'Local initiative answers do not approve GitHub gates or native permission requests.'),
+                el('ul', { class: 'decision-list' }, model.initiativeDecisions.map(item => initiativeDecision(item, model)))) : '',
             repository ? el('p', { class: 'decision-scope' }, repository, ' · ', el('code', {}, branch ?? 'detached')) : '',
             notices.length ? el('ul', { class: 'decision-notices', role: 'status' }, notices.map(notice => el('li', {}, notice))) : '',
             empty ? el('p', {}, 'No cloud gate records are available in this checkout.') : '',
@@ -143,6 +211,7 @@ export function createDecisionsPage({ api, el, panel, root, sendResult }) {
     async function open(focus = false) {
         const token = ++request;
         refresh.setAttribute('aria-disabled', 'true');
+        notice.textContent = '';
         content.replaceChildren(el('p', { role: 'status' }, 'Reading local gate records…'));
         if (focus) heading.focus();
         try {
@@ -156,5 +225,5 @@ export function createDecisionsPage({ api, el, panel, root, sendResult }) {
         }
     }
 
-    return { open };
+    return { open, noticeChange: () => { notice.textContent = 'Initiative decisions changed. Refresh to see the latest state.'; } };
 }
